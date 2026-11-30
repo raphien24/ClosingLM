@@ -60,9 +60,10 @@ export interface FmsParseResult {
 export function normalizeContractType(raw: string): string {
   const s = (raw || "").trim();
   if (!s) return "";
-  if (/dedicated/i.test(s)) return "Dedicated";
   if (/courier\s*plus|kurir\s*plus/i.test(s)) return "Kurir Plus";
   if (/mitra/i.test(s)) return "Mitra";
+  if (/\bnon[\s-]*dedicated\b/i.test(s)) return s;
+  if (/dedicated/i.test(s)) return "Dedicated";
   return s;
 }
 
@@ -73,8 +74,8 @@ export function normalizeContractType(raw: string): string {
 export function normalizeVehicleType(raw: string): string {
   const s = (raw || "").trim();
   if (!s) return "";
-  if (/2wh|motorbike|motor/i.test(s)) return "2WH";
-  if (/4wh|blindvan|van|car|mobil/i.test(s)) return "4WH";
+  if (/\b2wh?\b|motorbike|motor/i.test(s)) return "2WH";
+  if (/\b4wh?\b|blind\s*van|\bvan\b|\bcar\b|mobil/i.test(s)) return "4WH";
   return s;
 }
 

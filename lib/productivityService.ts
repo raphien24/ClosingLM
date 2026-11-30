@@ -1083,6 +1083,19 @@ export async function getCourierSchedule(
   const mondayMap = buildMondayTargetMap(allRaw);
   const active    = dedup(filterActive(allRaw, dateRange));
 
+  const filteredActive = active.filter((r) => {
+    if (filters.contract && filters.contract !== "all" && r.contract_type !== filters.contract) {
+      return false;
+    }
+    if (filters.vehicle && filters.vehicle !== "all" && r.vehicle_type !== filters.vehicle) {
+      return false;
+    }
+    if (filters.zone && filters.zone !== "all" && r.zone_id !== filters.zone) {
+      return false;
+    }
+    return true;
+  });
+
   const firstJoinMap = buildCourierFirstJoinMap(allRaw);
 
   const leaveDatesByCourier = new Map<string, Set<string>>();
@@ -1102,10 +1115,12 @@ export async function getCourierSchedule(
   const DAY_NAMES_BY_IDX = ["Senin","Selasa","Rabu","Kamis","Jumat","Sabtu","Minggu"];
   const groupMap: Record<string, CourierScheduleRow> = {};
 
-  active.forEach((r) => {
-    if (!groupMap[r.courier_id]) {
-      groupMap[r.courier_id] = {
-        courier_id: r.courier_id, courier_name: r.courier_name,
+  filteredActive.forEach((r) => {
+    const cid = r.courier_id.trim();
+    const groupKey = `${cid}__${r.contract_type}__${r.vehicle_type}`;
+    if (!groupMap[groupKey]) {
+      groupMap[groupKey] = {
+        courier_id: cid, courier_name: r.courier_name,
         district: r.district, zone_id: r.zone_id,
         contract_type: r.contract_type, vehicle_type: r.vehicle_type,
         shiftsCount:0, totalAssigned:0, totalDelivered:0, totalHandedOver:0,
@@ -1116,7 +1131,10 @@ export async function getCourierSchedule(
         dailyDetails: [],
       };
     }
-    const row = groupMap[r.courier_id];
+    const row = groupMap[groupKey];
+    if (!row.zone_id && r.zone_id) {
+      row.zone_id = r.zone_id;
+    }
     row.shiftsCount++;
     row.totalAssigned    = (row.totalAssigned || 0) + (r.assigned || 0);
     row.totalDelivered   += r.delivered || 0;
@@ -1154,9 +1172,13 @@ export async function getCourierSchedule(
     }
   });
 
-  let rows = Object.values(groupMap).map((row) => {
-    const sample = active.find((r) => r.courier_id === row.courier_id)!;
-    const tgt = resolveTarget(sample, weekStart, appealMap, mondayMap);
+  const rows = Object.values(groupMap).map((row) => {
+    const tgt = resolveTarget(
+      { contract_type: row.contract_type, vehicle_type: row.vehicle_type },
+      weekStart,
+      appealMap,
+      mondayMap
+    );
     const avg = row.shiftsCount > 0 ? row.totalDelivered / row.shiftsCount : 0;
     const sortedDaily = (row.dailyDetails || []).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
     // Informasi Grace Period
@@ -1195,10 +1217,6 @@ export async function getCourierSchedule(
       firstJoinDate:   firstDate,
     };
   });
-
-  if (filters.contract && filters.contract !== "all") rows = rows.filter((r) => r.contract_type === filters.contract);
-  if (filters.vehicle  && filters.vehicle  !== "all") rows = rows.filter((r) => r.vehicle_type  === filters.vehicle);
-  if (filters.zone     && filters.zone     !== "all") rows = rows.filter((r) => r.zone_id       === filters.zone);
 
   return rows.sort((a,b) => b.productivityPct - a.productivityPct);
 }

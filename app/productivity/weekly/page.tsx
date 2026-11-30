@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { ProductivityKpiCards } from "@/components/productivity/ProductivityKpiCards";
@@ -73,8 +73,15 @@ function DashboardWeeklyContent() {
   const [schedule, setSchedule]     = useState<CourierScheduleRow[]>([]);
   const [kpiLoading, setKpiLoading] = useState(true);
   const [schLoading, setSchLoading] = useState(true);
+  const fetchSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchData = useCallback(async (options?: { silent?: boolean }) => {
+    const seq = ++fetchSeqRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     if (!options?.silent) {
       setKpiLoading(true);
       setSchLoading(true);
@@ -82,24 +89,29 @@ function DashboardWeeklyContent() {
     const { contract, vehicle } = getContractVehicle(fleetType);
     try {
       const [kpiRes, schRes] = await Promise.all([
-        fetch(`/api/productivity/kpi?week_start=${weekStart}&contract=${encodeURIComponent(contract)}&vehicle=${vehicle}&exclude_new=${excludeNew}`),
-        fetch(`/api/productivity/schedule?week_start=${weekStart}&contract=${encodeURIComponent(contract)}&vehicle=${vehicle}&exclude_new=${excludeNew}`),
+        fetch(`/api/productivity/kpi?week_start=${weekStart}&contract=${encodeURIComponent(contract)}&vehicle=${encodeURIComponent(vehicle)}&exclude_new=${excludeNew}`, { signal: controller.signal }),
+        fetch(`/api/productivity/schedule?week_start=${weekStart}&contract=${encodeURIComponent(contract)}&vehicle=${encodeURIComponent(vehicle)}&exclude_new=${excludeNew}`, { signal: controller.signal }),
       ]);
-      const kpiJson = await kpiRes.json();
-      const schJson = await schRes.json();
+      const [kpiJson, schJson] = await Promise.all([kpiRes.json(), schRes.json()]);
+      if (seq !== fetchSeqRef.current) return;
       if (kpiJson.success) setKpi(kpiJson.kpi);
       if (schJson.success) setSchedule(schJson.schedule);
-    } catch {
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") return;
+      if (seq !== fetchSeqRef.current) return;
       toast.error("Gagal memuat data produktivitas.");
     } finally {
-      if (!options?.silent) {
+      if (seq === fetchSeqRef.current && !options?.silent) {
         setKpiLoading(false);
         setSchLoading(false);
       }
     }
   }, [weekStart, fleetType, excludeNew]);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => {
+    fetchData();
+    return () => abortRef.current?.abort();
+  }, [fetchData]);
 
   // Sync URL
   useEffect(() => {

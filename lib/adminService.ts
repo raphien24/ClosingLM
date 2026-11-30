@@ -111,7 +111,9 @@ export async function isAdminEmail(email?: string | null): Promise<boolean> {
   if (isOwnerAdminEmail(normalized)) return true;
   try {
     const admins = await getAllAdmins();
-    return admins.some((a) => a.email === normalized && a.status === "active");
+    const found = admins.find((a) => a.email === normalized);
+    if (found) return found.status === "active";
+    return SUPER_ADMIN_EMAILS.includes(normalized);
   } catch (err) {
     console.error("Failed checking ADMIN_LIST:", err);
     return SUPER_ADMIN_EMAILS.includes(normalized);

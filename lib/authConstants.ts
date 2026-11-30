@@ -4,6 +4,7 @@ export const SUPER_ADMIN_EMAILS = [
   "rafi.alvian@spxexpress.com",
   "rafiagusalvian@gmail.com",
   "raphien24@gmail.com",
+  "rizal.firlani@spxexpress.com",
 ];
 
 export const SUPER_ADMIN_EMAIL = OWNER_ADMIN_EMAIL;

@@ -331,7 +331,7 @@ export function CourierTable({ data, isLoading, weekStart, weekLabel, readOnly =
           </thead>
           <tbody className="divide-y divide-gray-100">
             {sorted.map((row) => (
-              <tr key={row.courier_id} className="hover:bg-gray-50 transition-colors">
+              <tr key={`${row.courier_id}__${row.contract_type}__${row.vehicle_type}`} className="hover:bg-gray-50 transition-colors">
                 <td
                   className="px-3 py-2.5 cursor-pointer hover:bg-blue-50/50 transition-colors group"
                   onClick={() => setSelectedCourier(row)}
