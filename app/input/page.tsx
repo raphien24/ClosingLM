@@ -524,9 +524,15 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
               const cropTot = cropParsed.row.fleet_oh_total;
               if (
                 cropVol != null &&
-                cropVol > 0 &&
-                parsed.row.fleet_oh_volume === 0 &&
-                !agreedMainKeys.has("fleet_oh_volume")
+                Number.isInteger(cropVol) &&
+                !agreedMainKeys.has("fleet_oh_volume") &&
+                ((cropVol > 0 && parsed.row.fleet_oh_volume === 0) ||
+                  (parsed.row.fleet_oh_volume != null &&
+                    !Number.isInteger(parsed.row.fleet_oh_volume)) ||
+                  (parsed.row.fleet_oh_volume != null &&
+                    cropTot != null &&
+                    cropTot >= cropVol &&
+                    parsed.row.fleet_oh_volume > (parsed.row.fleet_oh_total ?? cropTot)))
               ) {
                 parsed.row.fleet_oh_volume = cropVol;
                 cropTouchKeys.add("fleet_oh_volume");

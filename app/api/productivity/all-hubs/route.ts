@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { isAdminEmail } from "@/lib/adminService";
 import { getAllHubs } from "@/lib/userMapping";
 import { getAllHubsProductivitySummary } from "@/lib/productivityService";
 import { getWIBMondayYMD, todayWIB } from "@/lib/dateUtils";
@@ -15,9 +14,9 @@ export async function GET(req: NextRequest) {
     hubName: string | null;
     isAuthorized: boolean;
   };
-  if (!user.isAuthorized || !(await isAdminEmail(user.email))) {
+  if (!user.isAuthorized) {
     return NextResponse.json(
-      { error: "Akses ditolak. Menu Productivity All Hub khusus Admin." },
+      { error: "Akses ditolak." },
       { status: 403 }
     );
   }

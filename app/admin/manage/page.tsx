@@ -222,8 +222,7 @@ export default function ManageAdminPage() {
               <Badge variant="green">Owner Access</Badge>
             </div>
             <p className="text-sm text-gray-500">
-              Tambah, edit email/nama, dan kelola hak akses Admin untuk menu{" "}
-              <strong>Productivity All Hub</strong> &amp; manajemen Hub.
+              Tambah, edit email/nama, dan kelola hak akses Admin untuk memantau seluruh Hub &amp; manajemen Hub.
             </p>
           </div>
         </div>

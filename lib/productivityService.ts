@@ -8,6 +8,7 @@ import {
   DailyActiveMetrics,
   ProductivityKpi,
   TargetAppeal,
+  WeeklyAllocation2wh,
   WeeklyThresholdSegment,
   WeeklyMitraSegment,
   WeeklyActionPlan,
@@ -2128,12 +2129,30 @@ export interface HubPeriodProductivity {
   dedicated4whAch: number;
   shifts2wh: number;
   shifts4wh: number;
+  allocation2wh: WeeklyAllocation2wh;
   segments: {
     dedicated2wh: HubSegmentDetail;
     kurirPlus2wh: HubSegmentDetail;
     dedicated4wh: HubSegmentDetail;
     mitra2wh: HubSegmentDetail;
     mitra4wh: HubSegmentDetail;
+  };
+}
+
+function buildAllocation2wh(
+  dedicated2wh: Pick<HubSegmentDetail, "avgProductivity">,
+  kurirPlus2wh: Pick<HubSegmentDetail, "avgProductivity">
+): WeeklyAllocation2wh {
+  const plusProd = kurirPlus2wh.avgProductivity;
+  const dedicatedProd = dedicated2wh.avgProductivity;
+  const ratioPct =
+    dedicatedProd > 0 ? Math.round(((plusProd / dedicatedProd) * 100) * 10) / 10 : 0;
+  const diffPct = Math.round(Math.abs(100 - ratioPct) * 10) / 10;
+  return {
+    ratioPct,
+    diffPct,
+    plusProd,
+    dedicatedProd,
   };
 }
 
@@ -2371,6 +2390,9 @@ export async function getAllHubsProductivitySummary(
       mKp2wh.shifts
     );
 
+    const weeklyAllocation2wh = buildAllocation2wh(wDed2wh, wKp2wh);
+    const monthlyAllocation2wh = buildAllocation2wh(mDed2wh, mKp2wh);
+
     return {
       namaHub: hub,
       lastDataDate: latestDataDate,
@@ -2384,6 +2406,7 @@ export async function getAllHubsProductivitySummary(
         dedicated4whAch: wDed4wh.achievement,
         shifts2wh: wDed2wh.shifts + wKp2wh.shifts,
         shifts4wh: wDed4wh.shifts,
+        allocation2wh: weeklyAllocation2wh,
         segments: {
           dedicated2wh: wDed2wh,
           kurirPlus2wh: wKp2wh,
@@ -2400,6 +2423,7 @@ export async function getAllHubsProductivitySummary(
         dedicated4whAch: mDed4wh.achievement,
         shifts2wh: mDed2wh.shifts + mKp2wh.shifts,
         shifts4wh: mDed4wh.shifts,
+        allocation2wh: monthlyAllocation2wh,
         segments: {
           dedicated2wh: mDed2wh,
           kurirPlus2wh: mKp2wh,

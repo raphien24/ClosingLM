@@ -62,11 +62,8 @@ export const proxy = auth(async (req) => {
     return NextResponse.redirect(new URL("/dashboard", req.url));
   }
 
-  // Halaman manajemen Hub Baru & Productivity All Hub khusus Admin aktif
-  if (
-    pathname.startsWith("/hubs") ||
-    pathname.startsWith("/productivity/all-hubs")
-  ) {
+  // Halaman manajemen Hub Baru khusus Admin aktif
+  if (pathname.startsWith("/hubs")) {
     const isAdmin = await isAdminEmail(session.user?.email);
     if (!isAdmin) {
       return NextResponse.redirect(new URL("/dashboard", req.url));

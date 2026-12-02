@@ -26,7 +26,6 @@ import {
   Loader2,
   RefreshCw,
   Search,
-  ShieldAlert,
 } from "lucide-react";
 import toast from "react-hot-toast";
 
@@ -37,6 +36,7 @@ type SortKey =
   | "lastDataDate"
   | "weekly2wh"
   | "weekly4wh"
+  | "weeklyAllocation"
   | "monthly2wh"
   | "monthly4wh";
 
@@ -122,6 +122,37 @@ function KpiCellContent({
   );
 }
 
+function AllocationCellContent({
+  allocation,
+  hasData,
+}: {
+  allocation: HubProductivityRow["weekly"]["allocation2wh"];
+  hasData: boolean;
+}) {
+  if (!hasData) {
+    return <span className="text-slate-400 dark:text-slate-500 font-medium">-</span>;
+  }
+
+  const barWidth = Math.max(0, Math.min(allocation.ratioPct, 100));
+
+  return (
+    <div className="inline-flex flex-col items-center min-w-[98px]">
+      <span className="inline-flex items-center justify-center px-2.5 py-0.5 rounded-lg border text-xs sm:text-sm font-extrabold tabular-nums bg-slate-100 text-slate-800 border-slate-300 dark:bg-slate-700/60 dark:text-slate-100 dark:border-slate-500/50">
+        {allocation.ratioPct.toFixed(1)}%
+      </span>
+      <div className="w-20 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden mt-1.5">
+        <div
+          className="h-full rounded-full transition-all duration-500 bg-sky-500 dark:bg-sky-400"
+          style={{ width: `${barWidth}%` }}
+        />
+      </div>
+      <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 whitespace-nowrap tabular-nums">
+        Plus {allocation.plusProd.toFixed(0)} · Ded {allocation.dedicatedProd.toFixed(0)}
+      </span>
+    </div>
+  );
+}
+
 function SortIcon({
   col,
   activeKey,
@@ -142,7 +173,7 @@ function SortIcon({
 }
 
 export default function AllHubsProductivityPage() {
-  const { hubName, isLoading: authLoading, isSuperAdmin } = useUserProfileDisplay();
+  const { hubName, isLoading: authLoading } = useUserProfileDisplay();
   const now = new Date();
 
   const [weekStart, setWeekStart] = useState(getMonday(now));
@@ -200,10 +231,10 @@ export default function AllHubsProductivityPage() {
   }, [weekStart, selectedMonth, excludeNew]);
 
   useEffect(() => {
-    if (!authLoading && isSuperAdmin) {
+    if (!authLoading) {
       fetchAllHubs();
     }
-  }, [authLoading, isSuperAdmin, fetchAllHubs]);
+  }, [authLoading, fetchAllHubs]);
 
   const prevWeek = () => setWeekStart(getMonday(subWeeks(new Date(weekStart + "T00:00:00"), 1)));
   const nextWeek = () => {
@@ -244,6 +275,11 @@ export default function AllHubsProductivityPage() {
           return row.weekly.shifts2wh > 0 ? row.weekly.kpi2wh : -1;
         case "weekly4wh":
           return row.weekly.shifts4wh > 0 ? row.weekly.kpi4wh : -1;
+        case "weeklyAllocation":
+          return row.weekly.segments.dedicated2wh.shifts > 0 &&
+            row.weekly.segments.kurirPlus2wh.shifts > 0
+            ? row.weekly.allocation2wh.ratioPct
+            : -1;
         case "monthly2wh":
           return row.monthly.shifts2wh > 0 ? row.monthly.kpi2wh : -1;
         case "monthly4wh":
@@ -282,26 +318,19 @@ export default function AllHubsProductivityPage() {
       hasAnyL15D: hubs.some((h) => h.hasL15D),
       avgWeekly2wh: avgOf(hubs.filter((h) => h.weekly.shifts2wh > 0).map((h) => h.weekly.kpi2wh)),
       avgWeekly4wh: avgOf(hubs.filter((h) => h.weekly.shifts4wh > 0).map((h) => h.weekly.kpi4wh)),
+      avgWeeklyAllocation: avgOf(
+        hubs
+          .filter(
+            (h) =>
+              h.weekly.segments.dedicated2wh.shifts > 0 &&
+              h.weekly.segments.kurirPlus2wh.shifts > 0
+          )
+          .map((h) => h.weekly.allocation2wh.ratioPct)
+      ),
       avgMonthly2wh: avgOf(hubs.filter((h) => h.monthly.shifts2wh > 0).map((h) => h.monthly.kpi2wh)),
       avgMonthly4wh: avgOf(hubs.filter((h) => h.monthly.shifts4wh > 0).map((h) => h.monthly.kpi4wh)),
     };
   }, [hubs]);
-
-  if (!authLoading && !isSuperAdmin) {
-    return (
-      <div className="w-full px-3 sm:px-6 py-12 flex justify-center">
-        <div className="max-w-md w-full bg-white rounded-2xl border border-rose-200 dark:border-rose-500/35 p-6 text-center space-y-3 shadow-sm">
-          <div className="w-11 h-11 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
-            <ShieldAlert className="h-5 w-5" />
-          </div>
-          <h1 className="text-lg font-bold text-gray-900">Akses Dibatasi</h1>
-          <p className="text-sm text-gray-500">
-            Halaman Dashboard Productivity All Hub hanya tersedia untuk akun Admin.
-          </p>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-[#e8eef5] dark:bg-transparent pb-12">
@@ -327,7 +356,7 @@ export default function AllHubsProductivityPage() {
                   />
                 </div>
                 <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-2 font-medium">
-                  <span>Rekap Capaian Weekly &amp; Monthly Seluruh Hub (2WH KPI &amp; 4WH KPI)</span>
+                  <span>Rekap Capaian Weekly &amp; Monthly Seluruh Hub (2WH KPI, 4WH KPI &amp; Allocation)</span>
                   {hubName && (
                     <>
                       <span className="text-slate-300 dark:text-slate-600">•</span>
@@ -460,12 +489,15 @@ export default function AllHubsProductivityPage() {
             <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
               Avg Weekly KPI
             </p>
-            <div className="mt-1.5 flex items-baseline gap-3 flex-wrap">
+            <div className="mt-1.5 flex items-baseline gap-x-3 gap-y-0.5 flex-wrap">
               <span className="text-lg font-extrabold text-gray-900 tabular-nums">
                 2WH: {summary.avgWeekly2wh !== null ? `${summary.avgWeekly2wh.toFixed(1)}%` : "-"}
               </span>
               <span className="text-sm font-bold text-slate-600 dark:text-slate-300 tabular-nums">
                 4WH: {summary.avgWeekly4wh !== null ? `${summary.avgWeekly4wh.toFixed(1)}%` : "-"}
+              </span>
+              <span className="text-xs font-bold text-sky-700 dark:text-sky-300 tabular-nums">
+                Alloc: {summary.avgWeeklyAllocation !== null ? `${summary.avgWeeklyAllocation.toFixed(1)}%` : "-"}
               </span>
             </div>
             <p className="text-xs text-gray-500 mt-1">{formatWeekLabel(weekStart)}</p>
@@ -547,7 +579,7 @@ export default function AllHubsProductivityPage() {
                     </button>
                   </th>
                   <th
-                    colSpan={2}
+                    colSpan={3}
                     className="pt-2.5 pb-1.5 px-3 text-center text-xs font-extrabold uppercase tracking-wider border-l border-gray-200 bg-blue-50/70 text-blue-700 whitespace-nowrap"
                   >
                     <div>Weekly Productivity</div>
@@ -566,7 +598,7 @@ export default function AllHubsProductivityPage() {
                   </th>
                 </tr>
 
-                {/* Baris Sub Header 2WH & 4WH KPI */}
+                {/* Baris Sub Header 2WH, 4WH KPI & Allocation */}
                 <tr className="bg-gray-50 border-b border-gray-200 text-[11px] font-bold text-gray-600 uppercase">
                   <th className="py-2 px-3 text-center border-l border-gray-200 bg-[#f2f7ff] dark:bg-[#11233e] whitespace-nowrap">
                     <button
@@ -586,6 +618,17 @@ export default function AllHubsProductivityPage() {
                     >
                       <span>4WH KPI</span>
                       <SortIcon col="weekly4wh" activeKey={sortKey} dir={sortDir} />
+                    </button>
+                  </th>
+                  <th className="py-2 px-3 text-center bg-[#f2f7ff] dark:bg-[#11233e] whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => handleSort("weeklyAllocation")}
+                      className="inline-flex items-center gap-1 hover:text-blue-600 cursor-pointer"
+                      title="Achievement Allocation 2WH (2W Plus ÷ 2W Dedicated × 100)"
+                    >
+                      <span>Allocation</span>
+                      <SortIcon col="weeklyAllocation" activeKey={sortKey} dir={sortDir} />
                     </button>
                   </th>
                   <th className="py-2 px-3 text-center border-l border-gray-200 bg-[#effbf5] dark:bg-[#0e2921] whitespace-nowrap">
@@ -614,7 +657,7 @@ export default function AllHubsProductivityPage() {
               <tbody className="divide-y divide-gray-100">
                 {isLoading && hubs.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-12 text-center text-gray-400">
+                    <td colSpan={8} className="py-12 text-center text-gray-400">
                       <span className="inline-flex items-center gap-2 text-sm">
                         <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
                         Memuat data capaian seluruh hub...
@@ -623,7 +666,7 @@ export default function AllHubsProductivityPage() {
                   </tr>
                 ) : filteredAndSortedHubs.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-gray-400 text-sm">
+                    <td colSpan={8} className="py-10 text-center text-gray-400 text-sm">
                       {searchQuery.trim()
                         ? `Tidak ada hub dengan nama "${searchQuery.trim()}".`
                         : "Belum ada data hub terdaftar."}
@@ -634,6 +677,9 @@ export default function AllHubsProductivityPage() {
                     const isOwnHub =
                       Boolean(hubName) &&
                       row.namaHub.toLowerCase().trim() === hubName!.toLowerCase().trim();
+                    const hasWeeklyAlloc =
+                      row.weekly.segments.dedicated2wh.shifts > 0 &&
+                      row.weekly.segments.kurirPlus2wh.shifts > 0;
                     return (
                       <tr
                         key={row.namaHub}
@@ -720,6 +766,25 @@ export default function AllHubsProductivityPage() {
                           </button>
                         </td>
 
+                        {/* Weekly Allocation 2WH */}
+                        <td className="py-2.5 px-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedDetail({ hub: row, tab: "weekly_2wh" })}
+                            title={
+                              hasWeeklyAlloc
+                                ? `Weekly Allocation ${row.namaHub}: ${row.weekly.allocation2wh.ratioPct.toFixed(1)}% (${row.weekly.allocation2wh.diffPct.toFixed(1)}% diff · 2W Plus ${row.weekly.allocation2wh.plusProd.toFixed(1)} ÷ 2W Ded ${row.weekly.allocation2wh.dedicatedProd.toFixed(1)})`
+                                : `Klik untuk detail Weekly 2WH ${row.namaHub}`
+                            }
+                            className="inline-flex items-center justify-center rounded-xl px-2 py-1.5 hover:bg-blue-50/70 dark:hover:bg-blue-950/40 hover:ring-1 hover:ring-blue-400/40 transition-all cursor-pointer"
+                          >
+                            <AllocationCellContent
+                              allocation={row.weekly.allocation2wh}
+                              hasData={hasWeeklyAlloc}
+                            />
+                          </button>
+                        </td>
+
                         {/* Monthly 2WH KPI */}
                         <td className="py-2.5 px-2 text-center border-l border-gray-100">
                           <button
@@ -771,6 +836,11 @@ export default function AllHubsProductivityPage() {
                     </td>
                     <td className="py-3.5 px-3 text-center tabular-nums">
                       {summary.avgWeekly4wh !== null ? `${summary.avgWeekly4wh.toFixed(1)}%` : "-"}
+                    </td>
+                    <td className="py-3.5 px-3 text-center tabular-nums">
+                      {summary.avgWeeklyAllocation !== null
+                        ? `${summary.avgWeeklyAllocation.toFixed(1)}%`
+                        : "-"}
                     </td>
                     <td className="py-3.5 px-3 text-center border-l border-gray-200 tabular-nums">
                       {summary.avgMonthly2wh !== null ? `${summary.avgMonthly2wh.toFixed(1)}%` : "-"}

@@ -295,7 +295,6 @@ export function Navbar() {
   );
 
   const visibleProductivityLinks = productivityLinks.filter((item) => {
-    if (item.href === "/productivity/all-hubs" && !isSuperAdmin) return false;
     if (isReadOnlyAdmin && item.href === "/input?tab=productivity") return false;
     return true;
   });

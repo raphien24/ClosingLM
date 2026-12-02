@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  Activity,
   Building2,
   Calendar,
   CheckCircle2,
@@ -13,6 +14,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import type { WeeklyAllocation2wh } from "@/types/productivity";
 
 export interface HubSegmentDetail {
   shifts: number;
@@ -36,6 +38,7 @@ export interface HubPeriodDetail {
   dedicated4whAch: number;
   shifts2wh: number;
   shifts4wh: number;
+  allocation2wh: WeeklyAllocation2wh;
   segments: {
     dedicated2wh: HubSegmentDetail;
     kurirPlus2wh: HubSegmentDetail;
@@ -400,19 +403,71 @@ export function HubProductivityDetailModal({
 
           {/* Detail Segmen Utama sesuai 2WH / 4WH */}
           {is2wh ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <SegmentDetailCard
-                title="Rider Dedicated (2WH)"
-                subtitle="Kontrak Dedicated · Motor 2WH"
-                dotClass="bg-blue-500"
-                seg={periodData.segments.dedicated2wh}
-              />
-              <SegmentDetailCard
-                title="Rider Plus (2WH)"
-                subtitle="Kontrak Kurir Plus · Motor 2WH"
-                dotClass="bg-emerald-500"
-                seg={periodData.segments.kurirPlus2wh}
-              />
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <SegmentDetailCard
+                  title="Rider Dedicated (2WH)"
+                  subtitle="Kontrak Dedicated · Motor 2WH"
+                  dotClass="bg-blue-500"
+                  seg={periodData.segments.dedicated2wh}
+                />
+                <SegmentDetailCard
+                  title="Rider Plus (2WH)"
+                  subtitle="Kontrak Kurir Plus · Motor 2WH"
+                  dotClass="bg-emerald-500"
+                  seg={periodData.segments.kurirPlus2wh}
+                />
+              </div>
+
+              {/* Ringkasan Allocation Dedicated & Plus (2WH - Khusus Weekly) */}
+              {isWeekly && (() => {
+                const hasAlloc =
+                  periodData.segments.dedicated2wh.shifts > 0 &&
+                  periodData.segments.kurirPlus2wh.shifts > 0;
+                const alloc = periodData.allocation2wh;
+                return (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-[#f7f9fc] dark:bg-slate-900/60 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center flex-shrink-0">
+                        <Activity className="h-4 w-4 text-slate-700 dark:text-sky-300" />
+                      </div>
+                      <div>
+                        <p className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100">
+                          Allocation Dedicated &amp; Plus (2WH)
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Formula: (2W Plus ÷ 2W Dedicated) × 100
+                        </p>
+                      </div>
+                    </div>
+                    {hasAlloc ? (
+                      <div className="flex items-center gap-3 flex-wrap">
+                        <div className="text-right tabular-nums text-xs text-slate-600 dark:text-slate-300">
+                          <span className="font-semibold text-blue-600 dark:text-sky-300">
+                            2W Plus: {alloc.plusProd.toFixed(1)}
+                          </span>
+                          <span className="mx-1.5 text-slate-400">÷</span>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            2W Ded: {alloc.dedicatedProd.toFixed(1)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="px-2.5 py-1 rounded-lg border text-sm font-extrabold tabular-nums bg-white dark:bg-slate-800 text-slate-900 dark:text-white border-slate-300 dark:border-slate-600">
+                            {alloc.ratioPct.toFixed(1)}%
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-400/35">
+                            {alloc.diffPct.toFixed(1)}% diff
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <span className="text-xs font-medium text-slate-400 dark:text-slate-500">
+                        Data 2W Dedicated / Kurir Plus belum lengkap
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             <SegmentDetailCard
@@ -502,6 +557,32 @@ export function HubProductivityDetailModal({
                       </td>
                     </tr>
                   ))}
+                  {(() => {
+                    const hasWeeklyAlloc =
+                      hub.weekly.segments.dedicated2wh.shifts > 0 &&
+                      hub.weekly.segments.kurirPlus2wh.shifts > 0;
+                    return (
+                      <tr className="bg-slate-50/70 dark:bg-slate-900/40 hover:bg-gray-50/60">
+                        <td className="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-100">
+                          Allocation Weekly (2W Plus ÷ 2W Ded)
+                        </td>
+                        <td className="py-2.5 px-3 text-center tabular-nums text-slate-600 dark:text-slate-300">
+                          {hasWeeklyAlloc
+                            ? `${hub.weekly.allocation2wh.plusProd.toFixed(1)} / ${hub.weekly.allocation2wh.dedicatedProd.toFixed(1)}`
+                            : "-"}
+                        </td>
+                        <td className="py-2.5 px-3 text-center tabular-nums font-bold text-slate-900 dark:text-white">
+                          {hasWeeklyAlloc ? `${hub.weekly.allocation2wh.ratioPct.toFixed(1)}%` : "-"}
+                        </td>
+                        <td className="py-2.5 px-3 text-center tabular-nums text-slate-400 dark:text-slate-500">
+                          -
+                        </td>
+                        <td className="py-2.5 px-3 text-center tabular-nums text-slate-400 dark:text-slate-500">
+                          -
+                        </td>
+                      </tr>
+                    );
+                  })()}
                 </tbody>
               </table>
             </div>

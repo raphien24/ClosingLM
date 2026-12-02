@@ -325,46 +325,116 @@ function extractFleetDelivered(text: string): number | null {
  */
 function extractOnHold(text: string): { oh_volume: number | null; oh_total: number | null } {
   const lines = text.split(/\r?\n/);
-  const parseOnHoldCell = (cell: string): number | null => {
-    const cellNums = allNumbers(cell);
-    if (cellNums.length > 0) return cellNums[0];
-    if (/^\s*(?:\[\s*\]|\(\s*\))(?:\s|$)/.test(cell)) return 0;
-    return dashToZero(cell, null);
+
+  // Angka Volume & Total pada tabel On-hold selalu bilangan bulat (bukan persentase seperti "63,7%").
+  const stripPercentages = (s: string): string =>
+    s.replace(/\d+(?:[.,]\d+)?\s*%/g, " ");
+
+  // Ekstrak hanya bilangan bulat non-persen agar persentase (mis. "63,7%") tidak pernah terbaca sebagai Volume/Total.
+  const allOnHoldInts = (s: string): number[] =>
+    allNumbers(stripPercentages(s)).filter((num) => Number.isInteger(num));
+
+  // Token sel kosong / simbol nol yang sering muncul saat angka "0" terpotong watermark/binerisasi.
+  const ZERO_PLACEHOLDER_RE =
+    /^\s*(?:\[\s*[+oOlLiI|]?\s*\]|\(\s*[+oOlLiI|]?\s*\)|\{\s*[+oOlLiI|]?\s*\}|[oO]|[-–—~.]+)\s*$/;
+  const NOISY_BRACKET_CELL_RE = /^\s*[\[\(\{].*[\]\)\}]?\s*$/;
+
+  const parseOnHoldCell = (cell: string): { value: number | null; noisy: boolean } => {
+    const trimmed = cell.trim();
+    if (ZERO_PLACEHOLDER_RE.test(trimmed)) {
+      return { value: 0, noisy: false };
+    }
+    const cellNums = allOnHoldInts(trimmed);
+    if (cellNums.length > 0) {
+      return { value: cellNums[0], noisy: NOISY_BRACKET_CELL_RE.test(trimmed) };
+    }
+    return { value: dashToZero(trimmed, null), noisy: false };
   };
-  // Perbaiki bila Total kosong atau terbaca < Volume (mis. "103   13   10(8,8%)" atau "31   0(0%)"):
+
+  // Perbaiki bila Volume/Total terlewat atau salah baca (mis. "[1]" / "[+]" / "03" vs "93(100,0%)"):
   // Dalam tabel FMS, On-hold Total >= On-hold Volume dan Total = Volume + Selesai.
   const finalizeOnHold = (
     vol: number | null,
     tot: number | null,
-    doneText: string
+    doneText: string,
+    volIsNoisy = false
   ): { oh_volume: number | null; oh_total: number | null } => {
-    const fixedVol = tot === 0 && vol === null ? 0 : vol;
-    if (fixedVol !== null && (tot === null || tot < fixedVol)) {
-      const doneMatch = doneText.match(
-        /(\d[\d.,]*|[Oo])\s*\(\s*(\d+(?:[.,]\d+)?|[Oo])\s*%/
-      );
-      if (doneMatch) {
-        const done = /^[Oo]$/.test(doneMatch[1]) ? 0 : parseNumber(doneMatch[1]);
-        const pct = /^[Oo]$/.test(doneMatch[2])
-          ? 0
-          : parseFloat(doneMatch[2].replace(",", "."));
-        if (done !== null && !isNaN(pct)) {
-          if (fixedVol + done > 0) {
-            const calcPct = (done / (fixedVol + done)) * 100;
-            if (Math.abs(calcPct - pct) <= 1.2) {
-              return { oh_volume: fixedVol, oh_total: fixedVol + done };
-            }
-          } else if (fixedVol === 0 && done === 0 && pct === 0) {
-            return { oh_volume: 0, oh_total: 0 };
+    let fixedVol = vol !== null && Number.isInteger(vol) ? vol : null;
+    let fixedTot = tot !== null && Number.isInteger(tot) ? tot : null;
+    if (fixedTot === 0 && fixedVol === null) fixedVol = 0;
+
+    // Ekstrak pola Selesai "done(pct%)" atau persentase saja jika angka done terpotong (mis. "G31100,0%)")
+    const doneMatch = doneText.match(
+      /(\d[\d.,]*|[Oo])\s*[\(\{\[]\s*(100(?:[.,]0+)?|\d{1,2}(?:[.,]\d+)?|[Oo])\s*%/
+    );
+    const done = doneMatch
+      ? /^[Oo]$/.test(doneMatch[1])
+        ? 0
+        : parseNumber(doneMatch[1])
+      : null;
+    const pctRaw = doneMatch
+      ? /^[Oo]$/.test(doneMatch[2])
+        ? 0
+        : parseFloat(doneMatch[2].replace(",", "."))
+      : (() => {
+          const pctOnly = doneText.match(/(100(?:[.,]0+)?|\d{1,2}(?:[.,]\d+)?)\s*%/);
+          return pctOnly ? parseFloat(pctOnly[1].replace(",", ".")) : null;
+        })();
+    const pct = pctRaw !== null && !isNaN(pctRaw) ? pctRaw : null;
+
+    // 1. Jika Total & Selesai valid dan persentasenya cocok, turunkan/koreksi Volume = Total - Selesai
+    if (
+      fixedTot !== null &&
+      done !== null &&
+      Number.isInteger(done) &&
+      pct !== null &&
+      fixedTot >= done &&
+      (fixedTot === 0 || Math.abs((done / fixedTot) * 100 - pct) <= 1.5)
+    ) {
+      const derivedVol = fixedTot - done;
+      if (
+        fixedVol === null ||
+        volIsNoisy ||
+        fixedVol > fixedTot ||
+        fixedVol + done !== fixedTot
+      ) {
+        fixedVol = derivedVol;
+      }
+    } else if (
+      // Jika Selesai = 100,0% dan Total < 2000 (1 desimal 100,0% mustahil jika Volume >= 1), Volume pasti 0
+      fixedTot !== null &&
+      fixedTot > 0 &&
+      fixedTot < 2000 &&
+      pct !== null &&
+      Math.abs(pct - 100) <= 0.05 &&
+      (fixedVol === null || volIsNoisy || fixedVol > fixedTot)
+    ) {
+      fixedVol = 0;
+    }
+
+    // 2. Perbaiki bila Total kosong, terbaca < Volume, atau terbaca < Selesai (mis. "03" sementara Selesai "93{100,0%)")
+    if (
+      fixedVol !== null &&
+      (fixedTot === null ||
+        fixedTot < fixedVol ||
+        (done !== null && Number.isInteger(done) && fixedTot < done))
+    ) {
+      if (done !== null && Number.isInteger(done) && pct !== null) {
+        if (fixedVol + done > 0) {
+          const calcPct = (done / (fixedVol + done)) * 100;
+          if (Math.abs(calcPct - pct) <= 1.5) {
+            return { oh_volume: fixedVol, oh_total: fixedVol + done };
           }
+        } else if (fixedVol === 0 && done === 0 && pct === 0) {
+          return { oh_volume: 0, oh_total: 0 };
         }
       }
       // Tolak nilai Total yang mustahil (< Volume) agar pass/crop lain dapat mengisi Total yang benar
-      if (tot !== null && tot < fixedVol) {
+      if (fixedTot !== null && fixedTot < fixedVol) {
         return { oh_volume: fixedVol, oh_total: null };
       }
     }
-    return { oh_volume: fixedVol, oh_total: tot };
+    return { oh_volume: fixedVol, oh_total: fixedTot };
   };
 
   const idx = lines.findIndex((l) => ON_HOLD_LABEL_RE.test(l));
@@ -385,7 +455,7 @@ function extractOnHold(text: string): { oh_volume: number | null; oh_total: numb
           candidate = candidate.slice(pctEnd + 2);
         }
         const m = candidate.match(
-          /(\d[\d.,]*)\s+(\d[\d.,]*)\s+(\d[\d.,]*|[Oo])\s*\(\s*(\d+(?:[.,]\d+)?|[Oo])\s*%/
+          /(\d[\d.,]*)\s+(\d[\d.,]*)\s+(\d[\d.,]*|[Oo])\s*[\(\{\[]\s*(\d+(?:[.,]\d+)?|[Oo])\s*%/
         );
         if (m) {
           const vol = parseNumber(m[1]);
@@ -394,11 +464,14 @@ function extractOnHold(text: string): { oh_volume: number | null; oh_total: numb
           const pct = /^[Oo]$/.test(m[4]) ? 0 : parseFloat(m[4].replace(",", "."));
           if (
             vol !== null &&
+            Number.isInteger(vol) &&
             tot !== null &&
+            Number.isInteger(tot) &&
             done !== null &&
+            Number.isInteger(done) &&
             !isNaN(pct) &&
             tot >= vol &&
-            (tot === 0 || Math.abs((done / tot) * 100 - pct) <= 1.2)
+            (tot === 0 || Math.abs((done / tot) * 100 - pct) <= 1.5)
           ) {
             return { oh_volume: vol, oh_total: tot };
           }
@@ -415,16 +488,21 @@ function extractOnHold(text: string): { oh_volume: number | null; oh_total: numb
   if (cells.length >= 2) {
     // Jika sel ke-2 langsung berisi kolom Selesai ("0(0%)") karena kolom Total terlewat OCR, jangan anggap sebagai Total
     const secondIsDoneCol = /%|\(\s*(?:\d+|[Oo])\s*%?/.test(cells[1]);
-    const vol = parseOnHoldCell(cells[0]);
-    const tot = secondIsDoneCol ? null : parseOnHoldCell(cells[1]);
+    const volCell = parseOnHoldCell(cells[0]);
+    const totCell = secondIsDoneCol ? { value: null, noisy: false } : parseOnHoldCell(cells[1]);
     const doneText = secondIsDoneCol
       ? cells.slice(1).join(" ")
       : cells.slice(2).join(" ");
-    return finalizeOnHold(vol, tot, doneText);
+    return finalizeOnHold(volCell.value, totCell.value, doneText, volCell.noisy);
   }
 
-  let nums = allNumbers(afterLabel);
-  let fullSegment = afterLabel;
+  // Normalkan token placeholder nol di awal baris (mis. "[+] 93 93(100,0%)" dengan spasi tunggal)
+  const normalizedAfter = afterLabel.replace(
+    /^\s*(?:\[\s*[+oOlLiI|]?\s*\]|\(\s*[+oOlLiI|]?\s*\)|\{\s*[+oOlLiI|]?\s*\})(?=\s|$)/,
+    " 0 "
+  );
+  let nums = allOnHoldInts(normalizedAfter);
+  let fullSegment = normalizedAfter;
   if (nums.length === 0 && afterLabel.trim() === "") {
     // Mode kolom vertikal: "Delivering / Delivered / On-hold" lalu "Volume / v1 / v2 / v3" lalu "Total / t1 / t2 / t3"
     let volHeader = -1;
@@ -443,10 +521,10 @@ function extractOnHold(text: string): { oh_volume: number | null; oh_total: numb
         for (let k = startLine + 1; k < endLine && vals.length < 3; k++) {
           const t = lines[k].trim();
           if (!t) continue;
-          if (/^\s*(?:Selesai|Done)\b/i.test(t) || SECTION_BOUNDARY_RE.test(t)) break;
-          const n = allNumbers(t);
+          if (/^\s*(?:Selesai|Done|Completed)\b/i.test(t) || SECTION_BOUNDARY_RE.test(t)) break;
+          const n = allOnHoldInts(t);
           if (n.length > 0) vals.push(n[0]);
-          else if (/^[-–—~.]+$/.test(t)) vals.push(0);
+          else if (ZERO_PLACEHOLDER_RE.test(t)) vals.push(0);
         }
         return vals.length >= 3 ? vals[2] : null;
       };
@@ -457,9 +535,9 @@ function extractOnHold(text: string): { oh_volume: number | null; oh_total: numb
       }
     }
   }
-  if (nums.length < 2 && !/%/.test(afterLabel)) {
+  if (nums.length < 2 && !/%/.test(normalizedAfter)) {
     const onHoldStopRe =
-      /Fleet\s+(?:Head|Prod|stat)|Updated|Dedicated|Kurir|Mitra|Backlog|To\s+Expedite|Order|Delivering|Delivered|Volume|Total|Selesai|Transported|Received|Assigning|Assigned/i;
+      /Fleet\s+(?:Head|Prod|stat)|Updated|Dedicated|Kurir|Mitra|Backlog|To\s+Expedite|Order|Delivering|Delivered|Volume|Total|Selesai|Completed|Completion|Penyelesaian|Clear\s+Floor|To\s+Deliver|To\s+Handover|Today|Transported|Received|Assigning|Assigned/i;
     const extraParts: string[] = [];
     for (let k = idx + 1; k <= idx + 2 && k < lines.length; k++) {
       const l = lines[k] || "";
@@ -468,13 +546,13 @@ function extractOnHold(text: string): { oh_volume: number | null; oh_total: numb
     }
     const extra = extraParts.join(" ").trim();
     if (extra) {
-      fullSegment = `${afterLabel} ${extra}`;
-      nums = allNumbers(fullSegment);
+      fullSegment = `${normalizedAfter} ${extra}`;
+      nums = allOnHoldInts(fullSegment);
     }
   }
   return finalizeOnHold(
-    dashToZero(afterLabel, nums[0] ?? null),  // Volume (kiri)
-    dashToZero(afterLabel, nums[1] ?? null),  // Total (kanan, jangan salin Volume bila Total belum terbaca)
+    dashToZero(normalizedAfter, nums[0] ?? null),  // Volume (kiri)
+    dashToZero(normalizedAfter, nums[1] ?? null),  // Total (kanan, jangan salin Volume bila Total belum terbaca)
     fullSegment
   );
 }
