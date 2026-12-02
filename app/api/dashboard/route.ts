@@ -1,13 +1,37 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { getSheetData } from "@/lib/sheets";
+import { batchGetSheetData } from "@/lib/sheets";
 import { getAllHubs } from "@/lib/userMapping";
-import { rowToClosingData } from "@/lib/utils";
-import { ClosingData, KpiSummary } from "@/types/closing";
+import {
+  computeTotalVolume,
+  DATA_CUTOFF_SHEET,
+  rowToClosingData,
+  rowToCutoffClosingData,
+  toCutoffSnapshot,
+} from "@/lib/utils";
+import { parseCutoffSlot } from "@/lib/cutoffUtils";
+import { ClosingData, CutoffSlot, CutoffSnapshotSummary, KpiSummary } from "@/types/closing";
 import { todayWIB, normalizeToYMD, parseTimestamp } from "@/lib/dateUtils";
 import { getDailyProductivityByHubs, HubDailyProductivity } from "@/lib/productivityService";
 
 const SHEET = "DATA_CLOSING";
+
+function keepLatestByHub(rows: ClosingData[]): Map<string, ClosingData> {
+  const map = new Map<string, ClosingData>();
+  for (const d of rows) {
+    const key = d.nama_hub.toLowerCase().trim();
+    if (!key) continue;
+    const prev = map.get(key);
+    if (
+      !prev ||
+      (parseTimestamp(d.submitted_at)?.getTime() ?? 0) >=
+        (parseTimestamp(prev.submitted_at)?.getTime() ?? 0)
+    ) {
+      map.set(key, d);
+    }
+  }
+  return map;
+}
 
 export async function GET(req: NextRequest) {
   const session = await auth();
@@ -17,46 +41,50 @@ export async function GET(req: NextRequest) {
   const today = todayWIB();
   const dateParam = normalizeToYMD(searchParams.get("date") || today);
   const hubFilter = searchParams.get("hub");
+  const cutoff = parseCutoffSlot(searchParams.get("cutoff"), "C3");
 
   try {
-    const [sheetData, allHubsList] = await Promise.all([
-      getSheetData(SHEET),
+    const [batch, allHubsList] = await Promise.all([
+      batchGetSheetData([SHEET, DATA_CUTOFF_SHEET]),
       getAllHubs(),
     ]);
 
-    let rows = sheetData.slice(1).filter((r) => r && r.length > 1);
-    rows = rows.filter((r) => normalizeToYMD(r[0]) === dateParam);
-    if (hubFilter) {
-      const hubs = hubFilter.split(",").map((h) => h.trim().toLowerCase());
-      rows = rows.filter((r) => hubs.includes(r[1]?.toLowerCase().trim() ?? ""));
-    }
+    const closingSheetRows = batch.get(SHEET) || [];
+    const cutoffSheetRows = batch.get(DATA_CUTOFF_SHEET) || [];
 
-    // Jika ada duplikat (race condition lama), ambil yang submitted_at terbaru per hub
-    const parsedRows = rows.map(rowToClosingData);
-    const latestByHub = new Map<string, ClosingData>();
-    for (const d of parsedRows) {
-      const key = d.nama_hub.toLowerCase().trim();
-      const prev = latestByHub.get(key);
-      if (
-        !prev ||
-        (parseTimestamp(d.submitted_at)?.getTime() ?? 0) >=
-          (parseTimestamp(prev.submitted_at)?.getTime() ?? 0)
-      ) {
-        latestByHub.set(key, d);
-      }
-    }
-    const closingData: ClosingData[] = Array.from(latestByHub.values());
+    const hubFilterSet = hubFilter
+      ? new Set(hubFilter.split(",").map((h) => h.trim().toLowerCase()).filter(Boolean))
+      : null;
+
+    const filterHubMatch = (hubName: string) =>
+      !hubFilterSet || hubFilterSet.has(hubName.toLowerCase().trim());
+
+    const c3Parsed = closingSheetRows
+      .slice(1)
+      .filter((r) => r && r.length > 1 && normalizeToYMD(r[0]) === dateParam)
+      .map(rowToClosingData)
+      .filter((d) => filterHubMatch(d.nama_hub));
+
+    const cutoffParsed = cutoffSheetRows
+      .slice(1)
+      .filter((r) => r && r.length > 2 && normalizeToYMD(r[0]) === dateParam)
+      .map(rowToCutoffClosingData)
+      .filter((d) => filterHubMatch(d.nama_hub));
+
+    const mapC1 = keepLatestByHub(cutoffParsed.filter((d) => d.cutoff_slot === "C1"));
+    const mapC2 = keepLatestByHub(cutoffParsed.filter((d) => d.cutoff_slot === "C2"));
+    const mapC3 = keepLatestByHub(c3Parsed);
+
+    const activeMap = cutoff === "C1" ? mapC1 : cutoff === "C2" ? mapC2 : mapC3;
+    const closingData: ClosingData[] = Array.from(activeMap.values());
     const submittedHubs = new Set(closingData.map((d) => d.nama_hub.toLowerCase().trim()));
 
-    const filteredHubs = hubFilter
-      ? allHubsList.filter((h) =>
-          hubFilter.split(",").map((x) => x.trim().toLowerCase()).includes(h.toLowerCase())
-        )
+    const filteredHubs = hubFilterSet
+      ? allHubsList.filter((h) => hubFilterSet.has(h.toLowerCase()))
       : allHubsList;
 
-    // Placeholder untuk hub yang belum submit
     const emptyRow = (hub: string): ClosingData => ({
-      tanggal: dateParam, nama_hub: hub,
+      tanggal: dateParam, nama_hub: hub, cutoff_slot: cutoff,
       in_hub_transported: null, in_hub_received: null,
       in_hub_assigning: null, in_hub_assigned: null,
       fleet_delivering: null, fleet_delivered: null,
@@ -75,34 +103,20 @@ export async function GET(req: NextRequest) {
 
     const rawAllData = [...closingData, ...missing];
 
-    // Ambil Daily Productivity per Hub dari data yang sudah diupload di menu Productivity
+    // Ambil Daily Productivity per Hub hanya saat melihat Cutoff 3 (Closing)
     let prodByHub = new Map<string, HubDailyProductivity>();
-    try {
-      prodByHub = await getDailyProductivityByHubs(filteredHubs, dateParam);
-    } catch (e) {
-      console.error("Failed fetching daily productivity for dashboard:", e);
+    if (cutoff === "C3") {
+      try {
+        prodByHub = await getDailyProductivityByHubs(filteredHubs, dateParam);
+      } catch (e) {
+        console.error("Failed fetching daily productivity for dashboard:", e);
+      }
     }
 
     const allData: ClosingData[] = rawAllData.map((row) => {
-      const prod = prodByHub.get(row.nama_hub.toLowerCase().trim());
-      const hasAnyVolumeField =
-        row.in_hub_transported !== null ||
-        row.in_hub_received !== null ||
-        row.in_hub_assigning !== null ||
-        row.in_hub_assigned !== null ||
-        row.fleet_delivering !== null ||
-        row.fleet_delivered !== null ||
-        row.fleet_oh_volume !== null;
-
-      const totalVolume = hasAnyVolumeField
-        ? (row.in_hub_transported || 0) +
-          (row.in_hub_received || 0) +
-          (row.in_hub_assigning || 0) +
-          (row.in_hub_assigned || 0) +
-          (row.fleet_delivering || 0) +
-          (row.fleet_delivered || 0) +
-          (row.fleet_oh_volume || 0)
-        : null;
+      const hubKey = row.nama_hub.toLowerCase().trim();
+      const prod = cutoff === "C3" ? prodByHub.get(hubKey) : undefined;
+      const totalVolume = computeTotalVolume(row);
 
       const backlogPct =
         totalVolume &&
@@ -112,8 +126,18 @@ export async function GET(req: NextRequest) {
           ? Math.round((row.backlog_total / totalVolume) * 1000) / 10
           : null;
 
+      const snapshots: Partial<Record<CutoffSlot, CutoffSnapshotSummary>> = {};
+      const s1 = mapC1.get(hubKey);
+      const s2 = mapC2.get(hubKey);
+      const s3 = mapC3.get(hubKey);
+      if (s1) snapshots.C1 = toCutoffSnapshot(s1, "C1");
+      if (s2) snapshots.C2 = toCutoffSnapshot(s2, "C2");
+      if (s3) snapshots.C3 = toCutoffSnapshot(s3, "C3");
+
       return {
         ...row,
+        cutoff_slot: cutoff,
+        cutoff_snapshots: snapshots,
         total_volume: totalVolume,
         backlog_pct: backlogPct,
         prod_2w_dedicated: prod?.prod_2w_dedicated ?? null,
@@ -142,9 +166,19 @@ export async function GET(req: NextRequest) {
       hubTotal: filteredHubs.length,
     };
 
+    const countForMap = (m: Map<string, ClosingData>) =>
+      filteredHubs.filter((h) => Boolean(m.get(h.toLowerCase().trim())?.submitted_at)).length;
+
     return NextResponse.json({
       success: true,
       date: dateParam,
+      cutoff,
+      cutoffCounts: {
+        C1: countForMap(mapC1),
+        C2: countForMap(mapC2),
+        C3: countForMap(mapC3),
+        totalHubs: filteredHubs.length,
+      },
       closingData: allData,
       kpi,
       allHubs: allHubsList,

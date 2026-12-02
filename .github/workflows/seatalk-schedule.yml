@@ -2,7 +2,7 @@ name: SeaTalk Scheduled Closing Reports
 
 on:
   # Jadwal otomatis dinonaktifkan karena antrean schedule GitHub Actions sering delay 5-10 jam.
-  # Gunakan cron eksternal presisi (mis. cron-job.org) dengan timezone Asia/Jakarta.
+  # Gunakan cron eksternal presisi (mis. cron-job.org / GAS) dengan timezone Asia/Jakarta.
   workflow_dispatch:
     inputs:
       job:
@@ -11,8 +11,11 @@ on:
         default: "all"
         type: choice
         options:
+          - auto-confirm-soko-c1
+          - auto-confirm-soko-c2
           - auto-confirm-soko
-          - reminder-closing
+          - cutoff-summary-c1
+          - cutoff-summary-c2          - reminder-closing
           - daily-summary
           - std-report
           - all
@@ -29,12 +32,53 @@ jobs:
       BASE_URL: ${{ vars.APP_BASE_URL || 'https://closing-lm.vercel.app' }}
       API_KEY: ${{ secrets.AUTO_UPLOAD_API_KEY }}
       QS: ${{ github.event.inputs.force == 'true' && '?force=1' || '' }}
+      FORCE_AMP: ${{ github.event.inputs.force == 'true' && '&force=1' || '' }}
     steps:
+      - name: Run 08:05 WIB Auto Confirm Cutoff 1 Soko Hub
+        if: github.event.inputs.job == 'auto-confirm-soko-c1' || github.event.inputs.job == 'all'
+        run: |
+          KEY="${API_KEY:-spx-soko-jtt08-secure-2026}"
+          RES=$(curl -sS -w "\n%{http_code}" -X POST -H "x-api-key: ${KEY}" "${BASE_URL}/api/cron/auto-confirm-soko?cutoff=C1${FORCE_AMP}")
+          BODY=$(echo "$RES" | sed '$d')
+          CODE=$(echo "$RES" | tail -n1)
+          echo "HTTP $CODE: $BODY"
+          test "$CODE" -ge 200 && test "$CODE" -lt 300
+
+      - name: Run 12:30 WIB Auto Confirm Cutoff 2 Soko Hub
+        if: github.event.inputs.job == 'auto-confirm-soko-c2' || github.event.inputs.job == 'all'
+        run: |
+          KEY="${API_KEY:-spx-soko-jtt08-secure-2026}"
+          RES=$(curl -sS -w "\n%{http_code}" -X POST -H "x-api-key: ${KEY}" "${BASE_URL}/api/cron/auto-confirm-soko?cutoff=C2${FORCE_AMP}")
+          BODY=$(echo "$RES" | sed '$d')
+          CODE=$(echo "$RES" | tail -n1)
+          echo "HTTP $CODE: $BODY"
+          test "$CODE" -ge 200 && test "$CODE" -lt 300
+
+      - name: Run 10:05 WIB Summary Cutoff 1
+        if: github.event.inputs.job == 'cutoff-summary-c1' || github.event.inputs.job == 'all'
+        run: |
+          KEY="${API_KEY:-spx-soko-jtt08-secure-2026}"
+          RES=$(curl -sS -w "\n%{http_code}" -X POST -H "x-api-key: ${KEY}" "${BASE_URL}/api/cron/cutoff-summary?cutoff=C1${FORCE_AMP}")
+          BODY=$(echo "$RES" | sed '$d')
+          CODE=$(echo "$RES" | tail -n1)
+          echo "HTTP $CODE: $BODY"
+          test "$CODE" -ge 200 && test "$CODE" -lt 300
+
+      - name: Run 14:05 WIB Summary Cutoff 2
+        if: github.event.inputs.job == 'cutoff-summary-c2' || github.event.inputs.job == 'all'
+        run: |
+          KEY="${API_KEY:-spx-soko-jtt08-secure-2026}"
+          RES=$(curl -sS -w "\n%{http_code}" -X POST -H "x-api-key: ${KEY}" "${BASE_URL}/api/cron/cutoff-summary?cutoff=C2${FORCE_AMP}")
+          BODY=$(echo "$RES" | sed '$d')
+          CODE=$(echo "$RES" | tail -n1)
+          echo "HTTP $CODE: $BODY"
+          test "$CODE" -ge 200 && test "$CODE" -lt 300
+
       - name: Run 23:19 WIB Auto Confirm Closing Soko Hub
         if: github.event.inputs.job == 'auto-confirm-soko' || github.event.inputs.job == 'all'
         run: |
           KEY="${API_KEY:-spx-soko-jtt08-secure-2026}"
-          RES=$(curl -sS -w "\n%{http_code}" -X POST -H "x-api-key: ${KEY}" "${BASE_URL}/api/cron/auto-confirm-soko${QS}")
+          RES=$(curl -sS -w "\n%{http_code}" -X POST -H "x-api-key: ${KEY}" "${BASE_URL}/api/cron/auto-confirm-soko?cutoff=C3${FORCE_AMP}")
           BODY=$(echo "$RES" | sed '$d')
           CODE=$(echo "$RES" | tail -n1)
           echo "HTTP $CODE: $BODY"

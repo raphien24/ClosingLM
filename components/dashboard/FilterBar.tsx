@@ -4,7 +4,9 @@ import { useState } from "react";
 import { Calendar, Filter, X, RefreshCw, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { todayWIB } from "@/lib/dateUtils";
+import { CUTOFF_CONFIG } from "@/lib/cutoffUtils";
 import { formatDate } from "@/lib/utils";
+import type { CutoffSlot } from "@/types/closing";
 import toast from "react-hot-toast";
 
 interface FilterBarProps {
@@ -12,6 +14,7 @@ interface FilterBarProps {
   missingHubs?: string[];
   selectedDate: string;
   selectedHubs: string[];
+  cutoff?: CutoffSlot;
   onDateChange: (date: string) => void;
   onHubsChange: (hubs: string[]) => void;
   onRefresh: () => void;
@@ -23,6 +26,7 @@ export function FilterBar({
   missingHubs = [],
   selectedDate,
   selectedHubs,
+  cutoff = "C3",
   onDateChange,
   onHubsChange,
   onRefresh,
@@ -31,6 +35,7 @@ export function FilterBar({
   const [hubDropdownOpen, setHubDropdownOpen] = useState(false);
 
   const today = todayWIB();
+  const cutoffLabel = cutoff === "C3" ? "Closing" : CUTOFF_CONFIG[cutoff].shortLabel;
 
   const toggleHub = (hub: string) => {
     if (selectedHubs.includes(hub)) {
@@ -145,16 +150,16 @@ export function FilterBar({
               size="sm"
               onClick={() => {
                 const text =
-                  `📋 *Reminder Closing SPX JTT08 (${formatDate(selectedDate)})*\n` +
+                  `📋 *Reminder ${cutoffLabel} SPX JTT08 (${formatDate(selectedDate)})*\n` +
                   `Hub belum submit (${missingHubs.length}):\n` +
                   missingHubs.map((h, i) => `${i + 1}. ${h}`).join("\n");
                 navigator.clipboard.writeText(text).then(() => {
-                  toast.success(`Daftar ${missingHubs.length} hub belum closing disalin ke clipboard!`);
+                  toast.success(`Daftar ${missingHubs.length} hub belum ${cutoffLabel.toLowerCase()} disalin ke clipboard!`);
                 });
               }}
             >
               <Copy className="h-3.5 w-3.5" />
-              Copy Belum Closing ({missingHubs.length})
+              Copy Belum {cutoffLabel} ({missingHubs.length})
             </Button>
           )}
 

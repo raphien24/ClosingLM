@@ -10,11 +10,18 @@ import {
   HubSummaryReportCard,
 } from "@/components/dashboard/HubClosingDetailModal";
 import { FilterBar } from "@/components/dashboard/FilterBar";
-import { ClosingData } from "@/types/closing";
+import { ClosingData, CutoffSlot } from "@/types/closing";
 import { todayWIB } from "@/lib/dateUtils";
+import {
+  CUTOFF_CONFIG,
+  CUTOFF_SLOTS,
+  getCutoffWindowStatus,
+  getDefaultDashboardCutoff,
+  parseCutoffSlot,
+} from "@/lib/cutoffUtils";
 import { evaluateReportCompleteness, formatDate } from "@/lib/utils";
 import toast from "react-hot-toast";
-import { ClipboardList, Loader2, Lock, Send } from "lucide-react";
+import { ClipboardList, Clock, Loader2, Lock, Send } from "lucide-react";
 import { useUserProfileDisplay } from "@/hooks/useAuth";
 import { ConsistentBadgePill } from "@/components/ui/ProfileAvatarFrame";
 import { SunsetSailTransition } from "@/components/ocean/SunsetSailTransition";
@@ -68,9 +75,19 @@ function DashboardContent() {
   const { user, displayName, hubName, consistency, isReadOnlyAdmin } = useUserProfileDisplay();
 
   const today = todayWIB();
-  const [selectedDate, setSelectedDate] = useState(
-    searchParams.get("date") || today
-  );
+  const initialDate = searchParams.get("date") || today;
+  const [selectedDate, setSelectedDate] = useState(initialDate);
+  const [selectedCutoff, setSelectedCutoff] = useState<CutoffSlot>(() => {
+    const param = searchParams.get("cutoff");
+    return param ? parseCutoffSlot(param) : getDefaultDashboardCutoff(initialDate);
+  });
+  const hasManualCutoffSelectionRef = useRef(Boolean(searchParams.get("cutoff")));
+  const [cutoffCounts, setCutoffCounts] = useState<{
+    C1: number;
+    C2: number;
+    C3: number;
+    totalHubs: number;
+  }>({ C1: 0, C2: 0, C3: 0, totalHubs: 0 });
   const [selectedHubs, setSelectedHubs] = useState<string[]>(
     searchParams.get("hub")?.split(",").filter(Boolean) || []
   );
@@ -144,6 +161,7 @@ function DashboardContent() {
     try {
       const params = new URLSearchParams();
       params.set("date", selectedDate);
+      params.set("cutoff", selectedCutoff);
       if (selectedHubs.length > 0) {
         params.set("hub", selectedHubs.join(","));
       }
@@ -156,12 +174,15 @@ function DashboardContent() {
       const json = await res.json();
       setClosingData(json.closingData || []);
       setAllHubs(json.allHubs || []);
+      if (json.cutoffCounts) {
+        setCutoffCounts(json.cutoffCounts);
+      }
     } catch (err) {
       toast.error("Gagal memuat data. Coba refresh halaman.");
     } finally {
       setIsLoading(false);
     }
-  }, [selectedDate, selectedHubs]);
+  }, [selectedDate, selectedCutoff, selectedHubs]);
 
   // Sync URL dengan filter tanpa menghapus parameter lain seperti ?sail=1 jika masih aktif
   useEffect(() => {
@@ -170,6 +191,11 @@ function DashboardContent() {
       params.set("date", selectedDate);
     } else {
       params.delete("date");
+    }
+    if (selectedCutoff !== getDefaultDashboardCutoff(selectedDate)) {
+      params.set("cutoff", selectedCutoff);
+    } else {
+      params.delete("cutoff");
     }
     if (selectedHubs.length > 0) {
       params.set("hub", selectedHubs.join(","));
@@ -181,7 +207,22 @@ function DashboardContent() {
     if (currentQuery !== newQuery) {
       router.replace(`/dashboard${newQuery ? `?${newQuery}` : ""}`, { scroll: false });
     }
-  }, [selectedDate, selectedHubs, today, router, searchParams]);
+  }, [selectedDate, selectedCutoff, selectedHubs, today, router, searchParams]);
+
+  const handleDateChange = useCallback(
+    (nextDate: string) => {
+      setSelectedDate(nextDate);
+      if (!hasManualCutoffSelectionRef.current) {
+        setSelectedCutoff(getDefaultDashboardCutoff(nextDate));
+      }
+    },
+    []
+  );
+
+  const handleCutoffTabChange = useCallback((slot: CutoffSlot) => {
+    hasManualCutoffSelectionRef.current = true;
+    setSelectedCutoff(slot);
+  }, []);
 
   useEffect(() => {
     fetchDashboard();
@@ -199,7 +240,11 @@ function DashboardContent() {
       : undefined;
     if (alreadyLoaded) return alreadyLoaded;
 
-    const params = new URLSearchParams({ date: selectedDate, hub: hubName });
+    const params = new URLSearchParams({
+      date: selectedDate,
+      cutoff: selectedCutoff,
+      hub: hubName,
+    });
     const res = await fetch(`/api/dashboard?${params.toString()}`);
     if (!res.ok) throw new Error("Gagal mengambil data summary hub.");
     const json = await res.json();
@@ -212,7 +257,7 @@ function DashboardContent() {
       );
     }
     return match;
-  }, [hubName, selectedDate, isLoading, closingData]);
+  }, [hubName, selectedDate, selectedCutoff, isLoading, closingData]);
 
   const handleOpenSummaryToday = useCallback(async () => {
     if (!hubName) {
@@ -236,25 +281,30 @@ function DashboardContent() {
       )
     : undefined;
   const loadedUserCompleteness = loadedUserClosingRow
-    ? evaluateReportCompleteness(loadedUserClosingRow)
+    ? evaluateReportCompleteness(loadedUserClosingRow, selectedCutoff)
     : null;
   const isConfirmBlocked = Boolean(loadedUserCompleteness && !loadedUserCompleteness.isComplete);
+  const activeCutoffLabel = selectedCutoff === "C3" ? "Closing" : CUTOFF_CONFIG[selectedCutoff].shortLabel;
 
   const handleConfirmAndSendSeaTalk = useCallback(async () => {
     if (isSendingSeaTalk) return;
     if (!isToday) {
-      toast.error("Confirm Closing hanya tersedia untuk tanggal hari ini (Hari H).");
+      toast.error(`Confirm ${activeCutoffLabel} hanya tersedia untuk tanggal hari ini (Hari H).`);
       return;
     }
     setIsSendingSeaTalk(true);
-    const toastId = toast.loading("Memeriksa kelengkapan report Closing & Productivity...");
+    const toastId = toast.loading(
+      selectedCutoff === "C3"
+        ? "Memeriksa kelengkapan report Closing & Productivity..."
+        : `Memeriksa kelengkapan report ${activeCutoffLabel}...`
+    );
 
     try {
       const summaryRow = await resolveUserSummaryRow();
-      const completeness = evaluateReportCompleteness(summaryRow);
+      const completeness = evaluateReportCompleteness(summaryRow, selectedCutoff);
       if (!completeness.isComplete) {
         toast.error(
-          `Confirm Closing diblokir: ${completeness.issues.join(" ")}`,
+          `Confirm ${activeCutoffLabel} diblokir: ${completeness.issues.join(" ")}`,
           { id: toastId, duration: 6000 }
         );
         setSelectedHubDetail(summaryRow);
@@ -293,6 +343,7 @@ function DashboardContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           date: selectedDate,
+          cutoff: selectedCutoff,
           imageDataUrl,
         }),
       });
@@ -304,14 +355,14 @@ function DashboardContent() {
       toast.success(json.message || "Berhasil dikirim ke SeaTalk!", { id: toastId });
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Gagal mengirim Confirm Closing ke SeaTalk",
+        err instanceof Error ? err.message : `Gagal mengirim Confirm ${activeCutoffLabel} ke SeaTalk`,
         { id: toastId }
       );
     } finally {
       setCaptureSummaryRow(null);
       setIsSendingSeaTalk(false);
     }
-  }, [isSendingSeaTalk, isToday, resolveUserSummaryRow, selectedDate]);
+  }, [isSendingSeaTalk, isToday, resolveUserSummaryRow, selectedDate, selectedCutoff, activeCutoffLabel]);
 
   return (
     <>
@@ -413,7 +464,7 @@ function DashboardContent() {
                               <ClipboardList className="h-3 w-3" />
                             )}
                           </span>
-                          <span>Summary Today</span>
+                          <span>Summary {selectedCutoff === "C3" ? "Today" : activeCutoffLabel}</span>
                         </button>
 
                         {isToday && !isReadOnlyAdmin && (
@@ -423,8 +474,8 @@ function DashboardContent() {
                             disabled={isSendingSeaTalk || isLoading}
                             title={
                               isConfirmBlocked && loadedUserCompleteness
-                                ? `Confirm Closing diblokir: ${loadedUserCompleteness.issues.join(" ")}`
-                                : `Ambil screenshot Summary Today ${hubName} (${formatDate(selectedDate)}) & kirim ke grup SeaTalk`
+                                ? `Confirm ${activeCutoffLabel} diblokir: ${loadedUserCompleteness.issues.join(" ")}`
+                                : `Ambil screenshot Summary ${activeCutoffLabel} ${hubName} (${formatDate(selectedDate)}) & kirim ke grup SeaTalk`
                             }
                             className={`group inline-flex items-center gap-1.5 pl-1 pr-2.5 py-[3px] rounded-lg text-[11px] leading-tight font-bold border transition-all duration-150 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
                               isConfirmBlocked
@@ -447,7 +498,7 @@ function DashboardContent() {
                                 <Send className="h-3 w-3" />
                               )}
                             </span>
-                            <span>Confirm Closing &amp; Send Seatalk</span>
+                            <span>Confirm {activeCutoffLabel} &amp; Send Seatalk</span>
                             {isConfirmBlocked && (
                               <span className="ml-auto px-1.5 py-[1px] rounded text-[9px] font-extrabold uppercase tracking-wider bg-rose-500/25 border border-rose-300/40 text-rose-100">
                                 Belum Lengkap
@@ -474,12 +525,77 @@ function DashboardContent() {
               </div>
             </div>
 
+            {/* 3-Tab Cutoff Switcher Bar */}
+            <div className="bg-white rounded-2xl border border-slate-300/75 dark:border-slate-700/80 border-l-4 border-l-amber-500 dark:border-l-amber-400 px-3 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 px-1">
+                <Clock className="h-4 w-4 text-amber-600 dark:text-amber-300" />
+                <span>Fase Report</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-1">
+                {CUTOFF_SLOTS.map((slot) => {
+                  const cfg = CUTOFF_CONFIG[slot];
+                  const active = selectedCutoff === slot;
+                  const count = cutoffCounts[slot];
+                  const total = cutoffCounts.totalHubs;
+                  const liveStatus = isToday ? getCutoffWindowStatus(slot, selectedDate) : null;
+                  const isLive = Boolean(liveStatus?.isLiveWindow);
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      onClick={() => handleCutoffTabChange(slot)}
+                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+                        active
+                          ? "bg-gradient-to-r from-[#0e3454] to-[#174870] text-white border-[#0e3454] shadow-sm dark:from-sky-600 dark:to-cyan-600 dark:border-cyan-400"
+                          : "bg-slate-50/80 dark:bg-slate-900/50 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-sky-50/70 hover:border-sky-300"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-extrabold truncate">{cfg.shortLabel}</span>
+                          {isLive && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[9px] font-bold uppercase ${
+                                active
+                                  ? "bg-amber-300/25 text-amber-200 border border-amber-300/45"
+                                  : "bg-emerald-100 text-emerald-700 border border-emerald-200"
+                              }`}
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                              Aktif
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className={`text-[10px] font-medium truncate ${
+                            active ? "text-sky-100/90" : "text-slate-500 dark:text-slate-400"
+                          }`}
+                        >
+                          {cfg.badgeLabel}
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[11px] font-extrabold tabular-nums flex-shrink-0 ${
+                          active
+                            ? "bg-white/15 text-amber-100 border border-white/25"
+                            : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+                        }`}
+                      >
+                        {total > 0 ? `${count}/${total}` : `${count} Hub`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* 6 Operational Insight Cards */}
             <div className="dash-insights">
               <ClosingInsightCards
                 data={closingData}
                 isLoading={isLoading}
                 onSelectHub={setSelectedHubDetail}
+                cutoff={selectedCutoff}
               />
             </div>
 
@@ -490,7 +606,8 @@ function DashboardContent() {
                 missingHubs={closingData.filter((d) => !d.submitted_at).map((d) => d.nama_hub)}
                 selectedDate={selectedDate}
                 selectedHubs={selectedHubs}
-                onDateChange={setSelectedDate}
+                cutoff={selectedCutoff}
+                onDateChange={handleDateChange}
                 onHubsChange={setSelectedHubs}
                 onRefresh={fetchDashboard}
                 isLoading={isLoading}
@@ -503,12 +620,14 @@ function DashboardContent() {
                 data={closingData}
                 isLoading={isLoading}
                 onSelectHub={setSelectedHubDetail}
+                cutoff={selectedCutoff}
               />
             </div>
           </div>
 
           <HubClosingDetailModal
             row={selectedHubDetail}
+            cutoff={selectedCutoff}
             onClose={() => setSelectedHubDetail(null)}
           />
 
@@ -522,7 +641,7 @@ function DashboardContent() {
                 ref={summaryCaptureRef}
                 className="w-[896px] p-3 bg-[#e8eef5] dark:bg-[#0b1120]"
               >
-                <HubSummaryReportCard row={captureSummaryRow} />
+                <HubSummaryReportCard row={captureSummaryRow} cutoff={selectedCutoff} />
               </div>
             </div>
           )}

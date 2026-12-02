@@ -11,6 +11,7 @@ import {
   ScanText,
   XCircle,
 } from "lucide-react";
+import type { CutoffSlot } from "@/types/closing";
 
 interface OcrExampleItem {
   id: string;
@@ -61,9 +62,13 @@ const OCR_EXAMPLES: OcrExampleItem[] = [
  * Panduan visual & modal contoh Screenshot FMS asli yang dibutuhkan
  * agar pembacaan OCR di halaman Input Data berjalan akurat.
  */
-export function OcrExampleGuide() {
+export function OcrExampleGuide({ cutoff = "C3" }: { cutoff?: CutoffSlot }) {
   const [open, setOpen] = useState(false);
   const [zoomed, setZoomed] = useState<OcrExampleItem | null>(null);
+  const isIntraday = cutoff !== "C3";
+  const examples = isIntraday
+    ? OCR_EXAMPLES.filter((item) => item.id !== "parcel-sweeper")
+    : OCR_EXAMPLES;
 
   return (
     <>
@@ -77,9 +82,19 @@ export function OcrExampleGuide() {
             <span className="font-bold text-sky-900 dark:text-sky-200">
               Panduan Screenshot OCR:
             </span>{" "}
-            Sertakan 3 screenshot FMS: <strong>In Hub &amp; Fleet</strong>,{" "}
-            <strong>Backlog &amp; To Expedite</strong>, serta{" "}
-            <strong>Parcel Sweeper</strong> (dengan tanggal terlihat jelas).
+            {isIntraday ? (
+              <>
+                Untuk Cutoff 1 &amp; 2 cukup sertakan 2 screenshot FMS:{" "}
+                <strong>In Hub &amp; Fleet Status</strong> serta{" "}
+                <strong>Backlog &amp; To Expedite</strong>.
+              </>
+            ) : (
+              <>
+                Sertakan 3 screenshot FMS: <strong>In Hub &amp; Fleet</strong>,{" "}
+                <strong>Backlog &amp; To Expedite</strong>, serta{" "}
+                <strong>Parcel Sweeper</strong> (dengan tanggal terlihat jelas).
+              </>
+            )}
           </div>
         </div>
 
@@ -98,12 +113,16 @@ export function OcrExampleGuide() {
         open={open}
         onOpenChange={setOpen}
         title="Contoh Screenshot FMS yang Benar untuk OCR"
-        description="Gunakan 3 tampilan halaman FMS di bawah ini saat melakukan screenshot penuh lalu paste (Ctrl+V) ke area upload."
+        description={
+          isIntraday
+            ? "Untuk Cutoff 1 & 2, gunakan 2 tampilan halaman FMS di bawah ini saat melakukan screenshot lalu paste (Ctrl+V) ke area upload."
+            : "Gunakan 3 tampilan halaman FMS di bawah ini saat melakukan screenshot penuh lalu paste (Ctrl+V) ke area upload."
+        }
         className="max-w-5xl max-h-[90vh] overflow-y-auto p-5 sm:p-6 dark:border dark:border-slate-700"
       >
         <div className="space-y-5">
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            {OCR_EXAMPLES.map((item) => (
+          <div className={`grid grid-cols-1 ${isIntraday ? "lg:grid-cols-2" : "lg:grid-cols-3"} gap-4`}>
+            {examples.map((item) => (
               <div
                 key={item.id}
                 className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/70 p-3.5 flex flex-col justify-between gap-3"

@@ -2,63 +2,37 @@
 
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
-
-interface CountdownState {
-  remainingSec: number;
-  remainingPct: number;
-}
-
-function getWibEodCountdown(): CountdownState {
-  const wibEpochMs = Date.now() + 7 * 3600 * 1000;
-  const msInDay = 86400 * 1000;
-  const elapsedSec = Math.floor((wibEpochMs % msInDay) / 1000);
-  const remainingSec = Math.max(0, 86399 - elapsedSec);
-  const remainingPct = Math.min(100, Math.max(0, (remainingSec / 86399) * 100));
-  return { remainingSec, remainingPct };
-}
-
-function formatHms(totalSec: number) {
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  return {
-    hh: String(h).padStart(2, "0"),
-    mm: String(m).padStart(2, "0"),
-    ss: String(s).padStart(2, "0"),
-  };
-}
+import {
+  formatDurationHms,
+  getNavbarCountdownPhase,
+  type NavbarCountdownPhase,
+} from "@/lib/cutoffUtils";
 
 /**
- * Widget hitung mundur batas waktu closing harian (End of Day 23:59:59 WIB)
- * bergaya kronometer saku kuningan kapten kapal dengan indikator urgensi & progres pasang surut.
+ * Widget hitung mundur batas waktu cutoff / closing harian (WIB)
+ * bergaya kronometer saku kuningan kapten kapal dengan indikator urgensi & fase cutoff.
  */
 export function ClosingCountdownWidget({
   variant = "navbar",
 }: {
   variant?: "navbar" | "drawer";
 }) {
-  const [state, setState] = useState<CountdownState | null>(null);
+  const [phase, setPhase] = useState<NavbarCountdownPhase | null>(null);
 
   useEffect(() => {
-    setState(getWibEodCountdown());
+    setPhase(getNavbarCountdownPhase());
     const id = window.setInterval(() => {
-      setState(getWibEodCountdown());
+      setPhase(getNavbarCountdownPhase());
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  const remainingSec = state?.remainingSec ?? null;
-  const remainingPct = state?.remainingPct ?? 100;
-
-  // Status urgensi: < 1 jam = Kritis, 1–4 jam = Mendekati Batas, > 4 jam = Normal
-  const urgency: "normal" | "warning" | "critical" =
-    remainingSec === null
-      ? "normal"
-      : remainingSec < 3600
-      ? "critical"
-      : remainingSec < 4 * 3600
-      ? "warning"
-      : "normal";
+  const remainingSec = phase?.remainingSec ?? null;
+  const remainingPct = phase?.remainingPct ?? 100;
+  const urgency = phase?.urgency ?? "normal";
+  const label = phase?.label ?? "Batas Closing";
+  const badgeText = phase?.badgeText ?? "WIB";
+  const subLabel = phase?.subLabel ?? "WIB";
 
   const theme = {
     normal: {
@@ -68,7 +42,7 @@ export function ClosingCountdownWidget({
       label: "text-amber-200/80",
       badge: "bg-emerald-500/15 text-emerald-200 border-emerald-400/40",
       badgeDot: "bg-emerald-400",
-      badgeText: "EOD 23:59",
+      badgeText,
       timer: "text-amber-50",
       divider: "border-amber-400/25",
       track: "bg-black/45 ring-1 ring-amber-400/20",
@@ -82,7 +56,7 @@ export function ClosingCountdownWidget({
       label: "text-amber-200/90",
       badge: "bg-amber-400/20 text-amber-100 border-amber-300/55",
       badgeDot: "bg-amber-400 animate-pulse",
-      badgeText: "Segera",
+      badgeText,
       timer: "text-amber-100",
       divider: "border-amber-300/30",
       track: "bg-black/45 ring-1 ring-amber-300/25",
@@ -96,7 +70,7 @@ export function ClosingCountdownWidget({
       label: "text-rose-200/90",
       badge: "bg-rose-500/25 text-rose-100 border-rose-300/60",
       badgeDot: "bg-rose-400 animate-ping",
-      badgeText: "Kritis",
+      badgeText,
       timer: "text-rose-50",
       divider: "border-rose-300/30",
       track: "bg-black/45 ring-1 ring-rose-400/25",
@@ -106,14 +80,14 @@ export function ClosingCountdownWidget({
   }[urgency];
 
   const { hh, mm, ss } =
-    remainingSec !== null ? formatHms(remainingSec) : { hh: "--", mm: "--", ss: "--" };
+    remainingSec !== null ? formatDurationHms(remainingSec) : { hh: "--", mm: "--", ss: "--" };
 
   const isDrawer = variant === "drawer";
 
   if (isDrawer) {
     return (
       <div
-        title="Sisa waktu closing harian hingga pukul 23:59:59 WIB (End of Day)"
+        title="Jadwal Cutoff (WIB): Cutoff 1 (08:00–10:00) · Cutoff 2 (12:00–14:00) · Closing (18:00–00:00)"
         className={cn(
           "relative flex flex-col gap-2 w-full rounded-xl border px-3 py-2.5 backdrop-blur-md transition-colors",
           theme.box
@@ -143,7 +117,7 @@ export function ClosingCountdownWidget({
 
             <div className="min-w-0">
               <p className={cn("text-[10px] font-bold uppercase tracking-wider leading-tight truncate", theme.label)}>
-                Batas Closing
+                {label}
               </p>
               <span
                 className={cn(
@@ -171,7 +145,7 @@ export function ClosingCountdownWidget({
               <span>{ss}</span>
             </div>
             <span className={cn("text-[9px] font-semibold leading-none mt-1", theme.label)}>
-              WIB · EOD
+              {subLabel}
             </span>
           </div>
         </div>
@@ -193,7 +167,7 @@ export function ClosingCountdownWidget({
 
   return (
     <div
-      title="Sisa waktu closing harian hingga pukul 23:59:59 WIB (End of Day)"
+      title="Jadwal Cutoff (WIB): Cutoff 1 (08:00–10:00) · Cutoff 2 (12:00–14:00) · Closing (18:00–00:00)"
       className={cn(
         "hidden lg:flex relative items-center gap-2 2xl:gap-2.5 rounded-xl 2xl:rounded-2xl border px-2.5 py-1.5 backdrop-blur-md transition-colors flex-shrink-0",
         theme.box
@@ -237,10 +211,10 @@ export function ClosingCountdownWidget({
       </div>
 
       {/* Info label + progress bar beranimasi (tampil penuh mulai layar 2xl >= 1536px) */}
-      <div className="hidden 2xl:flex flex-col min-w-[118px]">
+      <div className="hidden 2xl:flex flex-col min-w-[126px]">
         <div className="flex items-center justify-between gap-1.5">
           <span className={cn("text-[9px] font-bold uppercase tracking-wider leading-none whitespace-nowrap", theme.label)}>
-            Batas Closing
+            {label}
           </span>
           <span
             className={cn(
@@ -253,7 +227,7 @@ export function ClosingCountdownWidget({
           </span>
         </div>
 
-        {/* Progress Bar Berkilau (sisa waktu hari ini menuju 23:59 WIB) */}
+        {/* Progress Bar Berkilau */}
         <div className={cn("relative w-full h-1.5 rounded-full overflow-hidden mt-1.5", theme.track)}>
           <div
             className={cn(
@@ -282,7 +256,7 @@ export function ClosingCountdownWidget({
           <span>{ss}</span>
         </div>
         <span className={cn("text-[10px] font-semibold leading-none mt-1 whitespace-nowrap", theme.label)}>
-          <span className="2xl:hidden">Closing · WIB</span>
+          <span className="2xl:hidden">{subLabel}</span>
           <span className="hidden 2xl:inline">Sisa waktu · WIB</span>
         </span>
       </div>

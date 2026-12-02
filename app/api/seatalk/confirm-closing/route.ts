@@ -7,7 +7,9 @@ import {
   sendSeaTalkImageMessage,
   sendSeaTalkTextMessage,
 } from "@/lib/seatalkReportService";
+import { CUTOFF_CONFIG, parseCutoffSlot } from "@/lib/cutoffUtils";
 import { normalizeToYMD, todayWIB } from "@/lib/dateUtils";
+import type { CutoffSlot } from "@/types/closing";
 
 const MAX_IMAGE_BASE64_CHARS = 4_800_000;
 
@@ -35,12 +37,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: readOnlyErr }, { status: 403 });
   }
 
-  let body: { date?: string; imageDataUrl?: string };
+  let body: { date?: string; cutoff?: CutoffSlot; imageDataUrl?: string };
   try {
     body = await req.json();
   } catch {
     return NextResponse.json({ error: "Format body tidak valid" }, { status: 400 });
   }
+
+  const cutoff = parseCutoffSlot(body.cutoff, "C3");
+  const cutoffLabel = cutoff === "C3" ? "Closing" : CUTOFF_CONFIG[cutoff].label;
 
   const targetDate = normalizeToYMD(body.date || todayWIB());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
@@ -88,12 +93,13 @@ export async function POST(req: NextRequest) {
       hubName: access.activeHub,
       targetDate,
       confirmedByLabel: confirmedBy,
+      cutoff,
     });
 
     if (!prepared.completeness.isComplete) {
       return NextResponse.json(
         {
-          error: `Confirm Closing diblokir (${prepared.hubDisplayName}): ${prepared.completeness.issues.join(" ")}`,
+          error: `Confirm ${cutoffLabel} diblokir (${prepared.hubDisplayName}): ${prepared.completeness.issues.join(" ")}`,
           issues: prepared.completeness.issues,
         },
         { status: 400 }
@@ -103,12 +109,13 @@ export async function POST(req: NextRequest) {
     // 1. Kirim screenshot Summary Today ke SeaTalk
     await sendSeaTalkImageMessage(webhookUrl, cleanBase64);
 
-    // 2. Kirim caption text list hub sudah closing & belum closing
+    // 2. Kirim caption text list hub sudah submit & belum submit
     await sendSeaTalkTextMessage(webhookUrl, prepared.caption);
 
     return NextResponse.json({
       success: true,
-      message: `Confirm Closing (${prepared.submittedCount}/${prepared.totalHubs} Hub) & screenshot berhasil dikirim ke SeaTalk!`,
+      cutoff,
+      message: `Confirm ${cutoffLabel} (${prepared.submittedCount}/${prepared.totalHubs} Hub) & screenshot berhasil dikirim ke SeaTalk!`,
       submittedCount: prepared.submittedCount,
       missingCount: prepared.missingCount,
       totalHubs: prepared.totalHubs,

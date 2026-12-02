@@ -1,10 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { denyIfReadOnlyAdmin, resolveActiveHubForSession } from "@/lib/activeHub";
-import { appendRow, getSheetData, sortSheetByDateKey, updateRow } from "@/lib/sheets";
-import { closingDataToRow, detectAnomalies, rowToClosingData } from "@/lib/utils";
+import {
+  appendRow,
+  batchGetSheetData,
+  ensureSheet,
+  getSheetData,
+  sortSheetByDateKey,
+  updateRow,
+} from "@/lib/sheets";
+import {
+  closingDataToRow,
+  cutoffDataToRow,
+  DATA_CUTOFF_HEADER,
+  DATA_CUTOFF_SHEET,
+  detectAnomalies,
+  rowToClosingData,
+  rowToCutoffClosingData,
+} from "@/lib/utils";
+import { getCutoffWindowStatus, parseCutoffSlot } from "@/lib/cutoffUtils";
 import { normalizeToYMD, nowWIBTimestamp, todayWIB } from "@/lib/dateUtils";
-import { ClosingData } from "@/types/closing";
+import { ClosingData, CutoffSlot } from "@/types/closing";
 
 const SHEET = "DATA_CLOSING";
 
@@ -17,25 +33,56 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Akses ditolak" }, { status: 403 });
 
   const { searchParams } = new URL(req.url);
-  const targetDate = normalizeToYMD(searchParams.get("date") || todayWIB());
+  const today = todayWIB();
+  const targetDate = normalizeToYMD(searchParams.get("date") || today);
+  const cutoff = parseCutoffSlot(searchParams.get("cutoff"), "C3");
 
   try {
-    const sheetData = await getSheetData(SHEET);
-    const hubRows = sheetData
+    const batch = await batchGetSheetData([SHEET, DATA_CUTOFF_SHEET]);
+    const closingRowsRaw = batch.get(SHEET) || [];
+    const cutoffRowsRaw = batch.get(DATA_CUTOFF_SHEET) || [];
+    const activeHubKey = access.activeHub.toLowerCase().trim();
+
+    const hubClosingRows = closingRowsRaw
       .slice(1)
-      .filter((r) => r && r[1]?.toLowerCase().trim() === access.activeHub.toLowerCase().trim())
+      .filter((r) => r && r[1]?.toLowerCase().trim() === activeHubKey)
       .map(rowToClosingData)
       .sort((a, b) => b.tanggal.localeCompare(a.tanggal));
 
-    const current = hubRows.find((r) => r.tanggal === targetDate) || null;
-    // Cari data terbaru sebelum targetDate (untuk pembanding kemarin)
-    const previous = hubRows.find((r) => r.tanggal < targetDate) || null;
+    const hubCutoffRows = cutoffRowsRaw
+      .slice(1)
+      .filter((r) => r && r[2]?.toLowerCase().trim() === activeHubKey)
+      .map(rowToCutoffClosingData);
+
+    const findCutoffRow = (date: string, slot: "C1" | "C2") =>
+      hubCutoffRows.find((r) => r.tanggal === date && r.cutoff_slot === slot) || null;
+
+    const current =
+      cutoff === "C3"
+        ? hubClosingRows.find((r) => r.tanggal === targetDate) || null
+        : findCutoffRow(targetDate, cutoff);
+
+    // Pembanding: untuk Cutoff 2 preferensi vs Cutoff 1 hari yang sama; selain itu vs Closing sebelumnya
+    const previous =
+      cutoff === "C2"
+        ? findCutoffRow(targetDate, "C1") ||
+          hubClosingRows.find((r) => r.tanggal < targetDate) ||
+          null
+        : hubClosingRows.find((r) => r.tanggal < targetDate) || null;
+
+    const todayStatus = {
+      C1: Boolean(findCutoffRow(today, "C1")?.submitted_at),
+      C2: Boolean(findCutoffRow(today, "C2")?.submitted_at),
+      C3: Boolean(hubClosingRows.find((r) => r.tanggal === today)?.submitted_at),
+    };
 
     return NextResponse.json({
       success: true,
+      cutoff,
       current,
       previous,
-      recentHistory: hubRows.slice(0, 7),
+      todayStatus,
+      recentHistory: hubClosingRows.slice(0, 7),
     });
   } catch (err) {
     return NextResponse.json(
@@ -57,11 +104,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: readOnlyErr }, { status: 403 });
   }
 
-  let body: { data: ClosingData; overwrite?: boolean };
+  let body: { data: ClosingData; cutoff?: CutoffSlot; overwrite?: boolean };
   try { body = await req.json(); }
   catch { return NextResponse.json({ error: "Invalid body" }, { status: 400 }); }
 
   const { data, overwrite = false } = body;
+  const cutoff = parseCutoffSlot(body.cutoff ?? data?.cutoff_slot, "C3");
 
   if (!data?.tanggal || !data?.nama_hub)
     return NextResponse.json({ error: "tanggal dan nama_hub wajib diisi" }, { status: 400 });
@@ -85,7 +133,16 @@ export async function POST(req: NextRequest) {
   }
   data.tanggal = normalizedDate;
 
-  const anomalies = detectAnomalies(data);
+  // Strict lock untuk Cutoff 1 & Cutoff 2; Cutoff 3 boleh diisi kapan saja sesuai tanggal input
+  const windowStatus = getCutoffWindowStatus(cutoff, normalizedDate, new Date());
+  if (!windowStatus.isOpen) {
+    return NextResponse.json(
+      { error: windowStatus.reason || "Waktu pengisian cutoff sedang terkunci." },
+      { status: 403 }
+    );
+  }
+
+  const anomalies = detectAnomalies(data, undefined, cutoff);
   if (anomalies.length > 0) {
     return NextResponse.json(
       { error: `Data belum lengkap/valid: ${anomalies[0].reason}` },
@@ -107,6 +164,52 @@ export async function POST(req: NextRequest) {
   data.nama_hub = matchedWritableHub;
 
   try {
+    const submittedAt = nowWIBTimestamp();
+    const submittedBy = session.user?.email || "unknown";
+
+    if (cutoff === "C1" || cutoff === "C2") {
+      await ensureSheet(DATA_CUTOFF_SHEET, DATA_CUTOFF_HEADER);
+      const sheetData = await getSheetData(DATA_CUTOFF_SHEET, { skipCache: true });
+      const existing: number[] = [];
+      for (let i = 1; i < sheetData.length; i++) {
+        const r = sheetData[i];
+        if (!r) continue;
+        if (
+          normalizeToYMD(r[0]) === normalizedDate &&
+          r[1]?.toUpperCase().trim() === cutoff &&
+          r[2]?.toLowerCase().trim() === data.nama_hub.toLowerCase().trim()
+        ) {
+          existing.push(i + 1);
+        }
+      }
+
+      if (existing.length > 0 && !overwrite) {
+        return NextResponse.json(
+          {
+            duplicate: true,
+            rowIndex: existing[0],
+            message: `Data ${cutoff === "C1" ? "Cutoff 1" : "Cutoff 2"} ${data.nama_hub} tanggal ${normalizedDate} sudah ada. Timpa?`,
+          },
+          { status: 409 }
+        );
+      }
+
+      const rowValues = cutoffDataToRow(data, cutoff, submittedAt, submittedBy);
+      if (existing.length > 0 && overwrite) {
+        await updateRow(DATA_CUTOFF_SHEET, existing[0], rowValues);
+      } else {
+        await appendRow(DATA_CUTOFF_SHEET, rowValues);
+      }
+      await sortSheetByDateKey(DATA_CUTOFF_SHEET, 0, normalizeToYMD);
+
+      return NextResponse.json({
+        success: true,
+        cutoff,
+        message: `Data ${cutoff === "C1" ? "Cutoff 1" : "Cutoff 2"} ${data.nama_hub} berhasil disimpan!`,
+        overwritten: existing.length > 0 && overwrite,
+      });
+    }
+
     const sheetData = await getSheetData(SHEET, { skipCache: true });
     const existing: number[] = [];
     for (let i = 1; i < sheetData.length; i++) {
@@ -128,8 +231,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const submittedAt = nowWIBTimestamp();
-    const submittedBy = session.user?.email || "unknown";
     const rowValues = closingDataToRow(data, submittedAt, submittedBy);
 
     if (existing.length > 0 && overwrite) {
@@ -141,6 +242,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      cutoff: "C3",
       message: `Data ${data.nama_hub} berhasil disimpan!`,
       overwritten: existing.length > 0 && overwrite,
     });

@@ -15,12 +15,14 @@ import {
   ScanLine,
   CheckCircle2,
 } from "lucide-react";
-import { ClosingData } from "@/types/closing";
+import { ClosingData, CutoffSlot } from "@/types/closing";
+import { CUTOFF_CONFIG, CUTOFF_SLOTS, getRequiredKeysForCutoff } from "@/lib/cutoffUtils";
 import { evaluateReportCompleteness, formatDate, formatNumber } from "@/lib/utils";
 import { parseTimestamp } from "@/lib/dateUtils";
 
 interface HubClosingDetailModalProps {
   row: ClosingData | null;
+  cutoff?: CutoffSlot;
   onClose: () => void;
 }
 
@@ -121,15 +123,25 @@ function ProdRow({
 
 export function HubSummaryReportCard({
   row,
+  cutoff,
   onClose,
 }: {
   row: ClosingData;
+  cutoff?: CutoffSlot;
   onClose?: () => void;
 }) {
+  const activeCutoff: CutoffSlot = cutoff || row.cutoff_slot || "C3";
+  const isIntraday = activeCutoff !== "C3";
+  const slotLabel = isIntraday ? CUTOFF_CONFIG[activeCutoff].label : "Closing";
   const hasData = !!row.submitted_at;
-  const completeness = evaluateReportCompleteness(row);
-  const manualSet = new Set(row.manual_fields || []);
+  const completeness = evaluateReportCompleteness(row, activeCutoff);
+  const allowedManualSet = new Set<string>(getRequiredKeysForCutoff(activeCutoff) as string[]);
+  const manualSet = new Set((row.manual_fields || []).filter((f) => allowedManualSet.has(f)));
   const manualCount = manualSet.size;
+  const snapshots = row.cutoff_snapshots;
+  const hasAnySnapshot = Boolean(
+    snapshots && (snapshots.C1 || snapshots.C2 || snapshots.C3)
+  );
   const updateTime = row.submitted_at
     ? parseTimestamp(row.submitted_at)?.toLocaleTimeString("id-ID", {
         timeZone: "Asia/Jakarta",
@@ -164,12 +176,17 @@ export function HubSummaryReportCard({
               {hasData ? (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
                   <CheckCircle2 className="h-3 w-3" />
-                  Sudah Closing
+                  {isIntraday ? `Sudah Submit ${slotLabel}` : "Sudah Closing"}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-orange-100 text-orange-800">
                   <AlertTriangle className="h-3 w-3" />
                   Belum Submit
+                </span>
+              )}
+              {isIntraday && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-100 text-sky-800 border border-sky-200">
+                  {CUTOFF_CONFIG[activeCutoff].badgeLabel}
                 </span>
               )}
               {manualCount > 0 && (
@@ -249,10 +266,10 @@ export function HubSummaryReportCard({
               <AlertTriangle className="h-4 w-4 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <p className="font-extrabold text-red-900 dark:text-red-100">
-                  Pemberitahuan: Report Closing &amp; Productivity Belum Lengkap (Confirm Closing Diblokir)
+                  Pemberitahuan: {isIntraday ? `Report ${slotLabel} Belum Lengkap` : "Report Closing & Productivity Belum Lengkap"} (Confirm {slotLabel} Diblokir)
                 </p>
                 <p className="text-[11px] text-red-700 dark:text-red-300">
-                  Lengkapi kekurangan berikut untuk tanggal <strong>{formatDate(row.tanggal)}</strong> sebelum melakukan <strong>Confirm Closing &amp; Send Seatalk</strong>:
+                  Lengkapi kekurangan berikut untuk tanggal <strong>{formatDate(row.tanggal)}</strong> sebelum melakukan <strong>Confirm {slotLabel} &amp; Send Seatalk</strong>:
                 </p>
                 <ul className="list-disc pl-4 space-y-0.5 text-[11px] font-medium">
                   {completeness.issues.map((issue, i) => (
@@ -330,47 +347,134 @@ export function HubSummaryReportCard({
               <MetricRow label="On-hold Total" value={row.fleet_oh_total} isManual={manualSet.has("fleet_oh_total")} />
             </div>
 
-            {/* Fleet Head Counts */}
-            <div className="rounded-xl border border-gray-200 p-4 space-y-2">
-              <h3 className="text-xs font-extrabold text-gray-800 uppercase tracking-wider flex items-center gap-1.5 mb-2">
-                <Users className="h-4 w-4 text-indigo-600" />
-                Fleet Head Counts
-              </h3>
-              <MetricRow label="Dedicated 2WH" value={row.dedicated_actual_2wh} isManual={manualSet.has("dedicated_actual_2wh")} />
-              <MetricRow label="Kurir Plus 2WH" value={row.kurir_plus_actual_2wh} isManual={manualSet.has("kurir_plus_actual_2wh")} />
-              <MetricRow label="Dedicated 4WH" value={row.dedicated_actual_4wh} isManual={manualSet.has("dedicated_actual_4wh")} />
-              <MetricRow label="Mitra 2WH" value={row.mitra_actual_2wh} isManual={manualSet.has("mitra_actual_2wh")} />
-              <MetricRow label="Mitra 4WH" value={row.mitra_actual_4wh} isManual={manualSet.has("mitra_actual_4wh")} />
-            </div>
+            {!isIntraday && (
+              <>
+                {/* Fleet Head Counts */}
+                <div className="rounded-xl border border-gray-200 p-4 space-y-2">
+                  <h3 className="text-xs font-extrabold text-gray-800 uppercase tracking-wider flex items-center gap-1.5 mb-2">
+                    <Users className="h-4 w-4 text-indigo-600" />
+                    Fleet Head Counts
+                  </h3>
+                  <MetricRow label="Dedicated 2WH" value={row.dedicated_actual_2wh} isManual={manualSet.has("dedicated_actual_2wh")} />
+                  <MetricRow label="Kurir Plus 2WH" value={row.kurir_plus_actual_2wh} isManual={manualSet.has("kurir_plus_actual_2wh")} />
+                  <MetricRow label="Dedicated 4WH" value={row.dedicated_actual_4wh} isManual={manualSet.has("dedicated_actual_4wh")} />
+                  <MetricRow label="Mitra 2WH" value={row.mitra_actual_2wh} isManual={manualSet.has("mitra_actual_2wh")} />
+                  <MetricRow label="Mitra 4WH" value={row.mitra_actual_4wh} isManual={manualSet.has("mitra_actual_4wh")} />
+                </div>
 
-            {/* Daily Productivity */}
-            <div className="rounded-xl border border-gray-200 p-4 space-y-2">
-              <h3 className="text-xs font-extrabold text-gray-800 uppercase tracking-wider flex items-center gap-1.5 mb-2">
-                <TrendingUp className="h-4 w-4 text-emerald-600" />
-                Daily Productivity
-              </h3>
-              <ProdRow label="2W Dedicated" value={row.prod_2w_dedicated} target={row.target_2w_dedicated} />
-              <ProdRow label="2W Kurir Plus" value={row.prod_2w_kurir_plus} target={row.target_2w_kurir_plus} />
-              <ProdRow label="4W Dedicated" value={row.prod_4w_dedicated} target={row.target_4w_dedicated} />
-              <ProdRow label="2W Mitra" value={row.prod_2w_mitra} target={row.target_2w_mitra} invertTarget />
-              <ProdRow label="4W Mitra" value={row.prod_4w_mitra} target={row.target_4w_mitra} invertTarget />
-            </div>
+                {/* Daily Productivity */}
+                <div className="rounded-xl border border-gray-200 p-4 space-y-2">
+                  <h3 className="text-xs font-extrabold text-gray-800 uppercase tracking-wider flex items-center gap-1.5 mb-2">
+                    <TrendingUp className="h-4 w-4 text-emerald-600" />
+                    Daily Productivity
+                  </h3>
+                  <ProdRow label="2W Dedicated" value={row.prod_2w_dedicated} target={row.target_2w_dedicated} />
+                  <ProdRow label="2W Kurir Plus" value={row.prod_2w_kurir_plus} target={row.target_2w_kurir_plus} />
+                  <ProdRow label="4W Dedicated" value={row.prod_4w_dedicated} target={row.target_4w_dedicated} />
+                  <ProdRow label="2W Mitra" value={row.prod_2w_mitra} target={row.target_2w_mitra} invertTarget />
+                  <ProdRow label="4W Mitra" value={row.prod_4w_mitra} target={row.target_4w_mitra} invertTarget />
+                </div>
+              </>
+            )}
           </div>
 
           {/* Backlog Breakdown & Parcel Sweeper */}
           <div className="rounded-xl border border-gray-200 p-4">
             <h3 className="text-xs font-extrabold text-gray-800 uppercase tracking-wider flex items-center gap-1.5 mb-3">
               <ScanLine className="h-4 w-4 text-rose-600" />
-              Backlog, Expedite &amp; Parcel Sweeper
+              {isIntraday ? "Backlog & Expedite" : "Backlog, Expedite & Parcel Sweeper"}
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <MetricRow label="Backlog Total" value={row.backlog_total} isManual={manualSet.has("backlog_total")} valueClass="text-red-700" />
               <MetricRow label="Backlog % vs Volume" value={row.backlog_pct} suffix="%" decimals={1} valueClass="text-rose-600" />
               <MetricRow label="Total Expedite" value={row.total_expedite} isManual={manualSet.has("total_expedite")} valueClass="text-orange-600" />
-              <MetricRow label="Parcel Sweeper Total" value={row.parcel_sweeper_total} isManual={manualSet.has("parcel_sweeper_total")} />
-              <MetricRow label="PS Scanned (%)" value={row.parcel_sweeper_scanned_pct} isManual={manualSet.has("parcel_sweeper_scanned_pct")} suffix="%" decimals={1} valueClass="text-blue-700" />
+              {!isIntraday && (
+                <>
+                  <MetricRow label="Parcel Sweeper Total" value={row.parcel_sweeper_total} isManual={manualSet.has("parcel_sweeper_total")} />
+                  <MetricRow label="PS Scanned (%)" value={row.parcel_sweeper_scanned_pct} isManual={manualSet.has("parcel_sweeper_scanned_pct")} suffix="%" decimals={1} valueClass="text-blue-700" />
+                </>
+              )}
             </div>
           </div>
+
+          {/* Progres Intraday Cutoff (C1 → C2 → C3) */}
+          {hasAnySnapshot && snapshots && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 p-4">
+              <h3 className="text-xs font-extrabold text-gray-800 dark:text-slate-100 uppercase tracking-wider flex items-center gap-1.5 mb-3">
+                <Clock className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                Progres Intraday Cutoff (C1 → C2 → C3)
+              </h3>
+              <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-slate-700">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-gray-50 dark:bg-slate-800/80 border-b border-gray-200 dark:border-slate-700 text-gray-600 dark:text-slate-300">
+                      <th className="py-2 px-2.5 text-left font-bold">Cutoff</th>
+                      <th className="py-2 px-2.5 text-center font-bold">Waktu Submit</th>
+                      <th className="py-2 px-2.5 text-right font-bold">Total Vol</th>
+                      <th className="py-2 px-2.5 text-right font-bold">Delivered</th>
+                      <th className="py-2 px-2.5 text-right font-bold">Delivering</th>
+                      <th className="py-2 px-2.5 text-right font-bold">OH Vol</th>
+                      <th className="py-2 px-2.5 text-right font-bold">Backlog</th>
+                      <th className="py-2 px-2.5 text-right font-bold">Expedite</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                    {CUTOFF_SLOTS.map((slot) => {
+                      const snap = snapshots[slot];
+                      const isCurrentSlot = slot === activeCutoff;
+                      const snapTime = snap?.submitted_at
+                        ? parseTimestamp(snap.submitted_at)?.toLocaleTimeString("id-ID", {
+                            timeZone: "Asia/Jakarta",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          }) ?? snap.submitted_at
+                        : null;
+                      return (
+                        <tr
+                          key={slot}
+                          className={
+                            isCurrentSlot
+                              ? "bg-sky-50/70 dark:bg-sky-950/35 font-semibold"
+                              : "hover:bg-gray-50/60"
+                          }
+                        >
+                          <td className="py-2 px-2.5 whitespace-nowrap">
+                            <span className="font-bold text-gray-900 dark:text-white">
+                              {CUTOFF_CONFIG[slot].shortLabel}
+                            </span>
+                            <span className="ml-1.5 text-[10px] text-gray-400">
+                              ({CUTOFF_CONFIG[slot].badgeLabel.replace(" WIB", "")})
+                            </span>
+                          </td>
+                          <td className="py-2 px-2.5 text-center tabular-nums text-gray-600 dark:text-slate-300 whitespace-nowrap">
+                            {snapTime ? `${snapTime} WIB` : <span className="text-orange-400">Belum</span>}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-indigo-700 dark:text-indigo-300 font-semibold">
+                            {snap ? formatNumber(snap.total_volume) : "-"}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-emerald-700 dark:text-emerald-300 font-semibold">
+                            {snap ? formatNumber(snap.fleet_delivered) : "-"}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-gray-700 dark:text-slate-200">
+                            {snap ? formatNumber(snap.fleet_delivering) : "-"}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-gray-700 dark:text-slate-200">
+                            {snap ? formatNumber(snap.fleet_oh_volume) : "-"}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-rose-700 dark:text-rose-300 font-semibold">
+                            {snap ? formatNumber(snap.backlog_total) : "-"}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums text-orange-600 dark:text-amber-300 font-semibold">
+                            {snap ? formatNumber(snap.total_expedite) : "-"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer */}
@@ -390,7 +494,7 @@ export function HubSummaryReportCard({
   );
 }
 
-export function HubClosingDetailModal({ row, onClose }: HubClosingDetailModalProps) {
+export function HubClosingDetailModal({ row, cutoff, onClose }: HubClosingDetailModalProps) {
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -416,7 +520,7 @@ export function HubClosingDetailModal({ row, onClose }: HubClosingDetailModalPro
       aria-modal="true"
       aria-labelledby="hub-detail-modal-title"
     >
-      <HubSummaryReportCard row={row} onClose={onClose} />
+      <HubSummaryReportCard row={row} cutoff={cutoff} onClose={onClose} />
     </div>,
     document.body
   );

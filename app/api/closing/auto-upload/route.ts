@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { appendRow, getSheetData, sortSheetByDateKey, updateRow } from "@/lib/sheets";
-import { closingDataToRow, detectAnomalies } from "@/lib/utils";
+import { OWNER_ADMIN_EMAIL } from "@/lib/authConstants";
+import { getCutoffWindowStatus, getWibClockInfo, parseCutoffSlot } from "@/lib/cutoffUtils";
 import { normalizeToYMD, nowWIBTimestamp, todayWIB } from "@/lib/dateUtils";
-import { ClosingData } from "@/types/closing";
+import {
+  getLastSokoConfirmSettingKey,
+  runAutoConfirmSokoJob,
+  upsertCutoffReportRow,
+} from "@/lib/seatalkReportService";
+import { getSetting } from "@/lib/settingsService";
+import { appendRow, getSheetData, sortSheetByDateKey, updateRow } from "@/lib/sheets";
+import { getAllHubs } from "@/lib/userMapping";
+import { closingDataToRow, detectAnomalies } from "@/lib/utils";
+import { ClosingData, CutoffSlot } from "@/types/closing";
 
 const SHEET = "DATA_CLOSING";
 const EXPECTED_API_KEY =
@@ -11,6 +20,9 @@ const EXPECTED_API_KEY =
 interface RawSpxClosingPayload {
   hub_name?: string;
   date?: string;
+  cutoff?: CutoffSlot | "AUTO" | string;
+  auto_confirm?: boolean;
+  force?: boolean;
   progress?: Record<string, any> | null;
   headCounts?: Array<Record<string, any>> | null;
   expedite?: Record<string, any> | null;
@@ -19,6 +31,17 @@ interface RawSpxClosingPayload {
   // Atau langsung pass ClosingData
   closingData?: Partial<ClosingData>;
   overwrite?: boolean;
+}
+
+function parseOptionalBoolean(
+  raw: string | boolean | null | undefined
+): boolean | undefined {
+  if (typeof raw === "boolean") return raw;
+  if (raw === null || raw === undefined) return undefined;
+  const norm = String(raw).trim().toLowerCase();
+  if (norm === "1" || norm === "true" || norm === "yes") return true;
+  if (norm === "0" || norm === "false" || norm === "no") return false;
+  return undefined;
 }
 
 function getHeadCount(
@@ -52,11 +75,29 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as RawSpxClosingPayload & Partial<ClosingData>;
 
-    const hubName = (
-      body.hub_name ||
-      body.nama_hub ||
-      "SOKO HUB"
-    ).trim();
+    const rawCutoffParam =
+      req.nextUrl.searchParams.get("cutoff") ?? body.cutoff ?? "AUTO";
+    const normCutoffParam = String(rawCutoffParam).trim().toUpperCase();
+    const explicitCutoff: CutoffSlot | null =
+      !normCutoffParam || normCutoffParam === "AUTO"
+        ? null
+        : parseCutoffSlot(normCutoffParam);
+
+    const autoConfirmPref =
+      parseOptionalBoolean(body.auto_confirm) ??
+      parseOptionalBoolean(req.nextUrl.searchParams.get("auto_confirm"));
+    const force =
+      parseOptionalBoolean(body.force) ??
+      parseOptionalBoolean(req.nextUrl.searchParams.get("force")) ??
+      false;
+
+    const allHubs = await getAllHubs().catch(() => [] as string[]);
+    const rawHubName = (body.hub_name || body.nama_hub || "SOKO HUB").trim();
+    const hubName =
+      allHubs.find(
+        (h) => h.toLowerCase().trim() === rawHubName.toLowerCase().trim()
+      ) || rawHubName;
+    const isSokoHub = hubName.toLowerCase().includes("soko");
 
     const targetDate = normalizeToYMD(body.date || body.tanggal || todayWIB());
     const overwrite = body.overwrite !== false; // default true
@@ -159,7 +200,86 @@ export async function POST(req: NextRequest) {
       closing.fleet_oh_total = closing.fleet_oh_volume;
     }
 
-    // Validasi anomali
+    const submittedBy = OWNER_ADMIN_EMAIL;
+    const { todayYmd, elapsedSec } = getWibClockInfo();
+
+    // Branch A: caller secara eksplisit menargetkan Cutoff 1 atau Cutoff 2
+    if (explicitCutoff === "C1" || explicitCutoff === "C2") {
+      if (!force) {
+        const windowStatus = getCutoffWindowStatus(explicitCutoff, targetDate);
+        if (!windowStatus.isOpen) {
+          return NextResponse.json(
+            {
+              error:
+                windowStatus.reason || "Waktu pengisian cutoff sedang terkunci.",
+            },
+            { status: 403 }
+          );
+        }
+      }
+
+      const anomalies = detectAnomalies(closing, undefined, explicitCutoff);
+      if (anomalies.length > 0) {
+        console.warn(
+          `⚠️ ${explicitCutoff} auto-upload detected anomalies:`,
+          anomalies
+        );
+      }
+
+      const submittedAt = nowWIBTimestamp();
+      const cutoffResult = await upsertCutoffReportRow({
+        data: closing,
+        cutoff: explicitCutoff,
+        submittedBy,
+        submittedAt,
+      });
+      closing.nama_hub = cutoffResult.hubName;
+
+      let autoConfirmResult: Record<string, unknown> | null = null;
+      const readyBySchedule =
+        targetDate === todayYmd &&
+        ((explicitCutoff === "C1" &&
+          elapsedSec >= 8 * 3600 + 5 * 60 &&
+          elapsedSec <= 10 * 3600) ||
+          (explicitCutoff === "C2" &&
+            elapsedSec >= 12 * 3600 + 30 * 60 &&
+            elapsedSec <= 14 * 3600));
+
+      if (isSokoHub && autoConfirmPref !== false && (autoConfirmPref === true || readyBySchedule)) {
+        try {
+          autoConfirmResult = await runAutoConfirmSokoJob({
+            cutoff: explicitCutoff,
+            force: autoConfirmPref === true && force,
+          });
+        } catch (confirmErr) {
+          autoConfirmResult = {
+            error:
+              confirmErr instanceof Error
+                ? confirmErr.message
+                : "Gagal menjalankan auto-confirm SeaTalk",
+          };
+        }
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: `${explicitCutoff} data untuk ${closing.nama_hub} (${targetDate}) berhasil ${
+          cutoffResult.overwritten ? "diperbarui (overwrite)" : "disimpan"
+        }!`,
+        overwritten: cutoffResult.overwritten,
+        savedToClosing: false,
+        cutoffSaved: {
+          cutoff: explicitCutoff,
+          overwritten: cutoffResult.overwritten,
+          submittedAt: cutoffResult.submittedAt,
+        },
+        autoConfirm: autoConfirmResult,
+        anomalies: anomalies.map((a) => a.reason),
+        closing,
+      });
+    }
+
+    // Branch B: Closing (C3) atau mode default "AUTO" (kompatibel penuh dengan script SPX Soko Hub yang ada)
     const anomalies = detectAnomalies(closing);
     if (anomalies.length > 0) {
       console.warn("⚠️ Closing auto-upload detected anomalies:", anomalies);
@@ -178,7 +298,7 @@ export async function POST(req: NextRequest) {
         r[1]?.toLowerCase().trim() === hubName.toLowerCase().trim()
       ) {
         existingRowIndex = i + 1; // 1-indexed
-        if (r[1]?.trim()) {
+        if (allHubs.length === 0 && r[1]?.trim()) {
           exactHubNameInSheet = r[1].trim();
         }
         break;
@@ -187,7 +307,6 @@ export async function POST(req: NextRequest) {
 
     closing.nama_hub = exactHubNameInSheet;
     const submittedAt = nowWIBTimestamp();
-    const submittedBy = "rrafi.alvian@spxexpress.com";
     const rowValues = closingDataToRow(closing, submittedAt, submittedBy);
 
     let isOverwritten = false;
@@ -199,12 +318,70 @@ export async function POST(req: NextRequest) {
     }
     await sortSheetByDateKey(SHEET, 0, normalizeToYMD);
 
+    let cutoffSaved: {
+      cutoff: "C1" | "C2";
+      overwritten: boolean;
+      submittedAt: string;
+    } | null = null;
+    let autoConfirmResult: Record<string, unknown> | null = null;
+
+    if (explicitCutoff === null && targetDate === todayYmd) {
+      let intradaySlot: "C1" | "C2" | null = null;
+      let readyToConfirm = false;
+
+      if (elapsedSec >= 8 * 3600 && elapsedSec <= 10 * 3600) {
+        intradaySlot = "C1";
+        readyToConfirm = elapsedSec >= 8 * 3600 + 5 * 60;
+      } else if (elapsedSec >= 12 * 3600 && elapsedSec <= 14 * 3600) {
+        intradaySlot = "C2";
+        readyToConfirm = elapsedSec >= 12 * 3600 + 30 * 60;
+      }
+
+      if (intradaySlot) {
+        const lastConfirmed = await getSetting(
+          getLastSokoConfirmSettingKey(intradaySlot),
+          { skipCache: true }
+        );
+        if (lastConfirmed?.value !== targetDate) {
+          const savedCutoff = await upsertCutoffReportRow({
+            data: closing,
+            cutoff: intradaySlot,
+            submittedBy,
+          });
+          cutoffSaved = {
+            cutoff: intradaySlot,
+            overwritten: savedCutoff.overwritten,
+            submittedAt: savedCutoff.submittedAt,
+          };
+
+          if (isSokoHub && autoConfirmPref !== false && (autoConfirmPref === true || readyToConfirm)) {
+            try {
+              autoConfirmResult = await runAutoConfirmSokoJob({
+                cutoff: intradaySlot,
+                force: autoConfirmPref === true && force,
+              });
+            } catch (confirmErr) {
+              autoConfirmResult = {
+                error:
+                  confirmErr instanceof Error
+                    ? confirmErr.message
+                    : "Gagal menjalankan auto-confirm SeaTalk",
+              };
+            }
+          }
+        }
+      }
+    }
+
     return NextResponse.json({
       success: true,
       message: `Closing data untuk ${closing.nama_hub} (${targetDate}) berhasil ${
         isOverwritten ? "diperbarui (overwrite)" : "disimpan"
       }!`,
       overwritten: isOverwritten,
+      savedToClosing: true,
+      cutoffSaved,
+      autoConfirm: autoConfirmResult,
       anomalies: anomalies.map((a) => a.reason),
       closing,
     });

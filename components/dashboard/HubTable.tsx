@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ClosingData } from "@/types/closing";
+import { ClosingData, CutoffSlot } from "@/types/closing";
 import { formatNumber, getRowColor, getRowColorClass } from "@/lib/utils";
 import { parseTimestamp } from "@/lib/dateUtils";
 import {
@@ -20,6 +20,7 @@ interface HubTableProps {
   data: ClosingData[];
   isLoading?: boolean;
   onSelectHub?: (row: ClosingData) => void;
+  cutoff?: CutoffSlot;
 }
 type SortKey = keyof ClosingData;
 type SortDir = "asc" | "desc" | null;
@@ -201,7 +202,25 @@ const TABLE_WAYPOINTS = [
   { id: "backlog", label: "Backlog & PS", group: "Backlog" },
 ] as const;
 
-export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
+const INTRADAY_EXCLUDED_GROUPS = new Set([
+  "Fleet Head Counts",
+  "Daily Productivity",
+  "Parcel Sweeper",
+]);
+
+export function HubTable({ data, isLoading, onSelectHub, cutoff = "C3" }: HubTableProps) {
+  const isIntraday = cutoff !== "C3";
+  const visibleCols = isIntraday
+    ? COLS.filter((c) => !INTRADAY_EXCLUDED_GROUPS.has(c.group))
+    : COLS;
+  const visibleGroups = isIntraday
+    ? GROUPS.filter((g) => !INTRADAY_EXCLUDED_GROUPS.has(g.label))
+    : GROUPS;
+  const visibleWaypoints = isIntraday
+    ? TABLE_WAYPOINTS.filter((wp) => wp.group !== "Daily Productivity").map((wp) =>
+        wp.id === "backlog" ? { ...wp, label: "Backlog & Exp" } : wp
+      )
+    : TABLE_WAYPOINTS;
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<SortDir>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -227,7 +246,7 @@ export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
     const tableEl = tableRef.current;
     if (tableEl && max > 4) {
       const probeX = left + stickyW + 32;
-      for (const wp of TABLE_WAYPOINTS) {
+      for (const wp of visibleWaypoints) {
         const th = tableEl.querySelector<HTMLElement>(
           `th[data-group="${wp.group}"]`
         );
@@ -247,7 +266,7 @@ export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
         ? prev
         : { left: Math.round(left), max: Math.round(max), activeGroup }
     );
-  }, []);
+  }, [visibleWaypoints]);
 
   useEffect(() => {
     syncScrollState();
@@ -362,7 +381,7 @@ export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
         <table className="w-full text-xs">
           <thead>
             <tr className="bg-gray-50">
-              {COLS.map((c) => (
+              {visibleCols.map((c) => (
                 <th key={c.key} style={{ minWidth: c.w }} className="px-2 py-2">
                   <div className="h-3 bg-gray-200 animate-pulse rounded" />
                 </th>
@@ -372,7 +391,7 @@ export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
           <tbody>
             {Array.from({ length: 5 }).map((_, i) => (
               <tr key={i} className="border-t border-gray-100">
-                {COLS.map((c) => (
+                {visibleCols.map((c) => (
                   <td key={c.key} className="px-2 py-2">
                     <div className="h-3 bg-gray-100 animate-pulse rounded" />
                   </td>
@@ -411,7 +430,7 @@ export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
             <span className="hidden sm:inline">Navigasi Tabel</span>
           </span>
           <div className="flex items-center gap-1 flex-wrap">
-            {TABLE_WAYPOINTS.map((wp) => {
+            {visibleWaypoints.map((wp) => {
               const isActive = canScroll && scrollState.activeGroup === wp.group;
               const isProd = wp.group === "Daily Productivity";
               return (
@@ -549,7 +568,7 @@ export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
       >
       <table ref={tableRef} className="w-full text-xs border-separate border-spacing-0">
         <colgroup>
-          {COLS.map((col) => (
+          {visibleCols.map((col) => (
             <col key={col.key} style={{ minWidth: col.w }} />
           ))}
         </colgroup>
@@ -569,7 +588,7 @@ export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
                 <SortIcon active={sortKey === "nama_hub"} dir={sortDir} />
               </div>
             </th>
-            {GROUPS.slice(1).map((g, i) => (
+            {visibleGroups.slice(1).map((g, i) => (
               <th
                 key={i}
                 colSpan={g.span}
@@ -589,7 +608,7 @@ export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
 
           {/* Baris 2: Column header (selain Nama Hub karena sudah rowSpan=2) */}
           <tr className="bg-gray-50">
-            {COLS.filter((col) => col.key !== "nama_hub").map((col) => (
+            {visibleCols.filter((col) => col.key !== "nama_hub").map((col) => (
               <th
                 key={col.key}
                 onClick={() => handleSort(col.key)}
@@ -693,18 +712,22 @@ export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
                   value={row.total_volume}
                   className="font-bold text-indigo-700 bg-indigo-50/40"
                 />
-                {/* Fleet Head Counts */}
-                <NumCell value={row.dedicated_actual_2wh}  isManual={manualSet.has("dedicated_actual_2wh")} />
-                <NumCell value={row.kurir_plus_actual_2wh} isManual={manualSet.has("kurir_plus_actual_2wh")} />
-                <NumCell value={row.dedicated_actual_4wh}  isManual={manualSet.has("dedicated_actual_4wh")} />
-                <NumCell value={row.mitra_actual_2wh}      isManual={manualSet.has("mitra_actual_2wh")} />
-                <NumCell value={row.mitra_actual_4wh}      isManual={manualSet.has("mitra_actual_4wh")} />
-                {/* Daily Productivity */}
-                <ProdCell value={row.prod_2w_dedicated}  target={row.target_2w_dedicated} />
-                <ProdCell value={row.prod_2w_kurir_plus} target={row.target_2w_kurir_plus} />
-                <ProdCell value={row.prod_4w_dedicated}  target={row.target_4w_dedicated} />
-                <ProdCell value={row.prod_2w_mitra}      target={row.target_2w_mitra} invertTarget />
-                <ProdCell value={row.prod_4w_mitra}      target={row.target_4w_mitra} invertTarget />
+                {!isIntraday && (
+                  <>
+                    {/* Fleet Head Counts */}
+                    <NumCell value={row.dedicated_actual_2wh}  isManual={manualSet.has("dedicated_actual_2wh")} />
+                    <NumCell value={row.kurir_plus_actual_2wh} isManual={manualSet.has("kurir_plus_actual_2wh")} />
+                    <NumCell value={row.dedicated_actual_4wh}  isManual={manualSet.has("dedicated_actual_4wh")} />
+                    <NumCell value={row.mitra_actual_2wh}      isManual={manualSet.has("mitra_actual_2wh")} />
+                    <NumCell value={row.mitra_actual_4wh}      isManual={manualSet.has("mitra_actual_4wh")} />
+                    {/* Daily Productivity */}
+                    <ProdCell value={row.prod_2w_dedicated}  target={row.target_2w_dedicated} />
+                    <ProdCell value={row.prod_2w_kurir_plus} target={row.target_2w_kurir_plus} />
+                    <ProdCell value={row.prod_4w_dedicated}  target={row.target_4w_dedicated} />
+                    <ProdCell value={row.prod_2w_mitra}      target={row.target_2w_mitra} invertTarget />
+                    <ProdCell value={row.prod_4w_mitra}      target={row.target_4w_mitra} invertTarget />
+                  </>
+                )}
                 {/* Backlog */}
                 <NumCell
                   value={row.backlog_total}
@@ -723,18 +746,22 @@ export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
                   isManual={manualSet.has("total_expedite")}
                   className="font-semibold text-orange-600"
                 />
-                {/* Parcel Sweeper */}
-                <NumCell
-                  value={row.parcel_sweeper_total}
-                  isManual={manualSet.has("parcel_sweeper_total")}
-                />
-                <NumCell
-                  value={row.parcel_sweeper_scanned_pct}
-                  isManual={manualSet.has("parcel_sweeper_scanned_pct")}
-                  className="font-medium text-blue-700"
-                  suffix="%"
-                  decimals={1}
-                />
+                {!isIntraday && (
+                  <>
+                    {/* Parcel Sweeper */}
+                    <NumCell
+                      value={row.parcel_sweeper_total}
+                      isManual={manualSet.has("parcel_sweeper_total")}
+                    />
+                    <NumCell
+                      value={row.parcel_sweeper_scanned_pct}
+                      isManual={manualSet.has("parcel_sweeper_scanned_pct")}
+                      className="font-medium text-blue-700"
+                      suffix="%"
+                      decimals={1}
+                    />
+                  </>
+                )}
                 {/* Update */}
                 <td className="px-1.5 py-1.5 text-center text-gray-400 whitespace-nowrap">
                   {row.submitted_at
@@ -764,16 +791,20 @@ export function HubTable({ data, isLoading, onSelectHub }: HubTableProps) {
           <span className="px-1 py-0 text-[8px] font-bold text-purple-700 bg-purple-200 border border-purple-300 rounded">M</span>
           <span>Angka Diinput / Diedit Manual</span>
         </div>
-        <div className="h-3 w-px bg-gray-300 dark:bg-slate-600 mx-1" />
-        <span className="font-medium text-gray-600">Daily Productivity:</span>
-        <div className="flex items-center gap-1">
-          <span className="px-1.5 py-0 text-[9px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-300 rounded">Hijau</span>
-          <span>Dedicated/KP ≥ Target · Mitra ≤ Target</span>
-        </div>
-        <div className="flex items-center gap-1">
-          <span className="px-1.5 py-0 text-[9px] font-bold text-red-700 bg-red-100 border border-red-300 rounded">Merah</span>
-          <span>Dedicated/KP &lt; Target · Mitra &gt; Target</span>
-        </div>
+        {!isIntraday && (
+          <>
+            <div className="h-3 w-px bg-gray-300 dark:bg-slate-600 mx-1" />
+            <span className="font-medium text-gray-600">Daily Productivity:</span>
+            <div className="flex items-center gap-1">
+              <span className="px-1.5 py-0 text-[9px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-300 rounded">Hijau</span>
+              <span>Dedicated/KP ≥ Target · Mitra ≤ Target</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <span className="px-1.5 py-0 text-[9px] font-bold text-red-700 bg-red-100 border border-red-300 rounded">Merah</span>
+              <span>Dedicated/KP &lt; Target · Mitra &gt; Target</span>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

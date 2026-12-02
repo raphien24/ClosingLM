@@ -1,4 +1,6 @@
 import { ImageResponse } from "next/og";
+import type { CutoffSlot } from "@/types/closing";
+import { CUTOFF_CONFIG } from "./cutoffUtils";
 import { formatDate, formatNumber } from "./utils";
 
 export interface DailySummaryHubRow {
@@ -11,9 +13,11 @@ export interface DailySummaryHubRow {
   delivering: number;
   ohVol: number;
   backlog: number;
+  expedite?: number;
 }
 
 export interface DailySummaryImagePayload {
+  cutoff?: CutoffSlot;
   targetDate: string;
   totalHubs: number;
   closedCount: number;
@@ -65,6 +69,19 @@ function getClosingBadgeStyle(status: DailySummaryHubRow["closingStatus"]) {
 export async function generateDailySummaryImageBase64(
   data: DailySummaryImagePayload
 ): Promise<{ base64: string; width: number; height: number }> {
+  const cutoff: CutoffSlot = data.cutoff || "C3";
+  const isIntraday = cutoff !== "C3";
+  const cutoffLabel = isIntraday ? CUTOFF_CONFIG[cutoff].label : "Closing";
+  const titleText = isIntraday
+    ? `SUMMARY ${cutoffLabel.toUpperCase()} REPORT — JTT08`
+    : "DAILY SUMMARY CLOSING REPORT — JTT08";
+  const autoSummaryBadge =
+    cutoff === "C1"
+      ? "Auto Summary 10:05 WIB"
+      : cutoff === "C2"
+      ? "Auto Summary 14:05 WIB"
+      : "Auto Summary 00:05 WIB";
+
   const width = 1080;
   const rowHeight = 36;
   const headerBlock = 248;
@@ -86,65 +103,116 @@ export async function generateDailySummaryImageBase64(
       ? ((data.totalDeliveredAll / data.totalVolumeAll) * 100).toFixed(1)
       : "0.0";
 
-  const kpiCards = [
-    {
-      label: "HUB CLOSING",
-      value: `${data.closedCount}/${data.totalHubs}`,
-      sub: `${closingPct}% Terisi`,
-      accent: "#059669",
-      bg: "#ecfdf5",
-      border: "#a7f3d0",
-    },
-    {
-      label: "PRODUCTIVITY",
-      value: `${data.prodFilledCount}/${data.totalHubs}`,
-      sub: `${prodPct}% Terisi`,
-      accent: "#2563eb",
-      bg: "#eff6ff",
-      border: "#bfdbfe",
-    },
-    {
-      label: "TOTAL VOLUME",
-      value: formatNumber(data.totalVolumeAll),
-      sub: `Exp: ${formatNumber(data.totalExpediteAll)}`,
-      accent: "#0f172a",
-      bg: "#f8fafc",
-      border: "#cbd5e1",
-    },
-    {
-      label: "DELIVERED",
-      value: formatNumber(data.totalDeliveredAll),
-      sub: `${delvdPct}% Rate`,
-      accent: "#047857",
-      bg: "#f0fdf4",
-      border: "#bbf7d0",
-    },
-    {
-      label: "BACKLOG TOTAL",
-      value: formatNumber(data.totalBacklogAll),
-      sub: `${data.backlogPctAll}% dr Vol`,
-      accent: data.totalBacklogAll > 0 ? "#c2410c" : "#047857",
-      bg: data.totalBacklogAll > 0 ? "#fff7ed" : "#f0fdf4",
-      border: data.totalBacklogAll > 0 ? "#fed7aa" : "#bbf7d0",
-    },
-    {
-      label: "GANTUNGAN (DLVG / OH)",
-      value: `${formatNumber(data.totalDeliveringAll)} / ${formatNumber(data.totalOhVolAll)}`,
-      sub: `${data.deliveringGantunganCount} Delvg • ${data.onholdGantunganCount} OH Hub`,
-      accent:
-        data.totalDeliveringAll > 0 || data.totalOhVolAll > 0
-          ? "#b91c1c"
-          : "#047857",
-      bg:
-        data.totalDeliveringAll > 0 || data.totalOhVolAll > 0
-          ? "#fef2f2"
-          : "#f0fdf4",
-      border:
-        data.totalDeliveringAll > 0 || data.totalOhVolAll > 0
-          ? "#fecaca"
-          : "#bbf7d0",
-    },
-  ];
+  const kpiCards = isIntraday
+    ? [
+        {
+          label: `HUB ${cutoffLabel.toUpperCase()}`,
+          value: `${data.closedCount}/${data.totalHubs}`,
+          sub: `${closingPct}% Terisi`,
+          accent: "#059669",
+          bg: "#ecfdf5",
+          border: "#a7f3d0",
+        },
+        {
+          label: "TOTAL VOLUME",
+          value: formatNumber(data.totalVolumeAll),
+          sub: `Exp: ${formatNumber(data.totalExpediteAll)}`,
+          accent: "#0f172a",
+          bg: "#f8fafc",
+          border: "#cbd5e1",
+        },
+        {
+          label: "DELIVERED",
+          value: formatNumber(data.totalDeliveredAll),
+          sub: `${delvdPct}% Rate`,
+          accent: "#047857",
+          bg: "#f0fdf4",
+          border: "#bbf7d0",
+        },
+        {
+          label: "DELIVERING",
+          value: formatNumber(data.totalDeliveringAll),
+          sub: `${data.deliveringGantunganCount} Hub Aktif`,
+          accent: "#2563eb",
+          bg: "#eff6ff",
+          border: "#bfdbfe",
+        },
+        {
+          label: "ON-HOLD VOL",
+          value: formatNumber(data.totalOhVolAll),
+          sub: `${data.onholdGantunganCount} Hub OH`,
+          accent: data.totalOhVolAll > 0 ? "#b45309" : "#047857",
+          bg: data.totalOhVolAll > 0 ? "#fffbeb" : "#f0fdf4",
+          border: data.totalOhVolAll > 0 ? "#fde68a" : "#bbf7d0",
+        },
+        {
+          label: "BACKLOG TOTAL",
+          value: formatNumber(data.totalBacklogAll),
+          sub: `${data.backlogPctAll}% dr Vol`,
+          accent: data.totalBacklogAll > 0 ? "#c2410c" : "#047857",
+          bg: data.totalBacklogAll > 0 ? "#fff7ed" : "#f0fdf4",
+          border: data.totalBacklogAll > 0 ? "#fed7aa" : "#bbf7d0",
+        },
+      ]
+    : [
+        {
+          label: "HUB CLOSING",
+          value: `${data.closedCount}/${data.totalHubs}`,
+          sub: `${closingPct}% Terisi`,
+          accent: "#059669",
+          bg: "#ecfdf5",
+          border: "#a7f3d0",
+        },
+        {
+          label: "PRODUCTIVITY",
+          value: `${data.prodFilledCount}/${data.totalHubs}`,
+          sub: `${prodPct}% Terisi`,
+          accent: "#2563eb",
+          bg: "#eff6ff",
+          border: "#bfdbfe",
+        },
+        {
+          label: "TOTAL VOLUME",
+          value: formatNumber(data.totalVolumeAll),
+          sub: `Exp: ${formatNumber(data.totalExpediteAll)}`,
+          accent: "#0f172a",
+          bg: "#f8fafc",
+          border: "#cbd5e1",
+        },
+        {
+          label: "DELIVERED",
+          value: formatNumber(data.totalDeliveredAll),
+          sub: `${delvdPct}% Rate`,
+          accent: "#047857",
+          bg: "#f0fdf4",
+          border: "#bbf7d0",
+        },
+        {
+          label: "BACKLOG TOTAL",
+          value: formatNumber(data.totalBacklogAll),
+          sub: `${data.backlogPctAll}% dr Vol`,
+          accent: data.totalBacklogAll > 0 ? "#c2410c" : "#047857",
+          bg: data.totalBacklogAll > 0 ? "#fff7ed" : "#f0fdf4",
+          border: data.totalBacklogAll > 0 ? "#fed7aa" : "#bbf7d0",
+        },
+        {
+          label: "GANTUNGAN (DLVG / OH)",
+          value: `${formatNumber(data.totalDeliveringAll)} / ${formatNumber(data.totalOhVolAll)}`,
+          sub: `${data.deliveringGantunganCount} Delvg • ${data.onholdGantunganCount} OH Hub`,
+          accent:
+            data.totalDeliveringAll > 0 || data.totalOhVolAll > 0
+              ? "#b91c1c"
+              : "#047857",
+          bg:
+            data.totalDeliveringAll > 0 || data.totalOhVolAll > 0
+              ? "#fef2f2"
+              : "#f0fdf4",
+          border:
+            data.totalDeliveringAll > 0 || data.totalOhVolAll > 0
+              ? "#fecaca"
+              : "#bbf7d0",
+        },
+      ];
 
   const image = new ImageResponse(
     (
@@ -209,7 +277,7 @@ export async function generateDailySummaryImageBase64(
                   letterSpacing: "-0.02em",
                 }}
               >
-                DAILY SUMMARY CLOSING REPORT — JTT08
+                {titleText}
               </div>
               <div
                 style={{
@@ -227,7 +295,7 @@ export async function generateDailySummaryImageBase64(
                 </span>
                 <span style={{ marginLeft: 10, color: "#94a3b8" }}>•</span>
                 <span style={{ marginLeft: 10, fontWeight: 600, color: "#0369a1" }}>
-                  Auto Summary 00:05 WIB
+                  {autoSummaryBadge}
                 </span>
               </div>
             </div>
@@ -382,7 +450,9 @@ export async function generateDailySummaryImageBase64(
             {`RINGKASAN PER HUB (${data.totalHubs} HUB)`}
           </div>
           <div style={{ display: "flex", fontSize: 11, fontWeight: 600, color: "#64748b" }}>
-            {`Belum Closing: ${data.missingClosingCount} • Belum Lengkap / Prod Kosong: ${data.incompleteCount}`}
+            {isIntraday
+              ? `Belum Submit: ${data.missingClosingCount} • Belum Lengkap: ${data.incompleteCount}`
+              : `Belum Closing: ${data.missingClosingCount} • Belum Lengkap / Prod Kosong: ${data.incompleteCount}`}
           </div>
         </div>
 
@@ -414,8 +484,18 @@ export async function generateDailySummaryImageBase64(
           >
             <div style={{ width: 34, display: "flex" }}>#</div>
             <div style={{ width: 256, display: "flex" }}>NAMA HUB</div>
-            <div style={{ width: 110, display: "flex", justifyContent: "center" }}>CLOSING</div>
-            <div style={{ width: 96, display: "flex", justifyContent: "center" }}>PROD</div>
+            <div style={{ width: 110, display: "flex", justifyContent: "center" }}>
+              {isIntraday ? cutoffLabel.toUpperCase() : "CLOSING"}
+            </div>
+            <div
+              style={{
+                width: 96,
+                display: "flex",
+                justifyContent: isIntraday ? "flex-end" : "center",
+              }}
+            >
+              {isIntraday ? "EXPEDITE" : "PROD"}
+            </div>
             <div style={{ width: 108, display: "flex", justifyContent: "flex-end" }}>VOLUME</div>
             <div style={{ width: 108, display: "flex", justifyContent: "flex-end" }}>DELVD</div>
             <div style={{ width: 92, display: "flex", justifyContent: "flex-end" }}>DELVG</div>
@@ -497,6 +577,19 @@ export async function generateDailySummaryImageBase64(
                         : badge.label}
                     </div>
                   </div>
+                  {isIntraday ? (
+                    <div
+                      style={{
+                        width: 96,
+                        display: "flex",
+                        justifyContent: "flex-end",
+                        fontWeight: 600,
+                        color: isSubmitted ? "#ea580c" : "#94a3b8",
+                      }}
+                    >
+                      {isSubmitted ? formatNumber(row.expedite ?? 0) : "-"}
+                    </div>
+                  ) : (
                   <div style={{ width: 96, display: "flex", justifyContent: "center" }}>
                     <div
                       style={{
@@ -515,6 +608,7 @@ export async function generateDailySummaryImageBase64(
                       {row.hasProd ? "Ada" : "Kosong"}
                     </div>
                   </div>
+                  )}
                   <div
                     style={{
                       width: 108,

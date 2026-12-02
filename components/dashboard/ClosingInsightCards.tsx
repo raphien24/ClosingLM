@@ -1,6 +1,7 @@
 "use client";
 
-import { ClosingData } from "@/types/closing";
+import { ClosingData, CutoffSlot } from "@/types/closing";
+import { getRequiredKeysForCutoff } from "@/lib/cutoffUtils";
 import { formatNumber } from "@/lib/utils";
 import {
   AlertCircle,
@@ -16,29 +17,12 @@ interface Props {
   data: ClosingData[];
   isLoading?: boolean;
   onSelectHub?: (row: ClosingData) => void;
+  cutoff?: CutoffSlot;
 }
 
-const REQUIRED_CLOSING_KEYS: (keyof ClosingData)[] = [
-  "in_hub_transported",
-  "in_hub_received",
-  "in_hub_assigning",
-  "in_hub_assigned",
-  "fleet_delivering",
-  "fleet_delivered",
-  "fleet_oh_volume",
-  "fleet_oh_total",
-  "dedicated_actual_2wh",
-  "kurir_plus_actual_2wh",
-  "dedicated_actual_4wh",
-  "mitra_actual_2wh",
-  "mitra_actual_4wh",
-  "backlog_total",
-  "total_expedite",
-  "parcel_sweeper_total",
-  "parcel_sweeper_scanned_pct",
-];
-
-export function ClosingInsightCards({ data, isLoading, onSelectHub }: Props) {
+export function ClosingInsightCards({ data, isLoading, onSelectHub, cutoff = "C3" }: Props) {
+  const requiredKeys = getRequiredKeysForCutoff(cutoff);
+  const requiredKeySet = new Set<string>(requiredKeys as string[]);
   if (isLoading) {
     return (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
@@ -66,11 +50,11 @@ export function ClosingInsightCards({ data, isLoading, onSelectHub }: Props) {
         return {
           row,
           nama_hub: row.nama_hub,
-          emptyCount: REQUIRED_CLOSING_KEYS.length,
+          emptyCount: requiredKeys.length,
           isNotSubmitted: true,
         };
       }
-      const emptyCols = REQUIRED_CLOSING_KEYS.filter(
+      const emptyCols = requiredKeys.filter(
         (k) => row[k] === null || row[k] === undefined
       );
       return {
@@ -131,7 +115,9 @@ export function ClosingInsightCards({ data, isLoading, onSelectHub }: Props) {
   // 6. Daftar Hub dengan jumlah field input manual (urut terbanyak ke paling sedikit)
   const manualInputHubs = data
     .map((r) => {
-      const fields = Array.from(new Set((r.manual_fields || []).filter(Boolean)));
+      const fields = Array.from(
+        new Set((r.manual_fields || []).filter((f) => Boolean(f) && requiredKeySet.has(f)))
+      );
       return {
         row: r,
         nama_hub: r.nama_hub,

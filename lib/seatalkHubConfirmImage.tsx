@@ -1,6 +1,7 @@
 import { ImageResponse } from "next/og";
-import type { ClosingData } from "@/types/closing";
+import type { ClosingData, CutoffSlot } from "@/types/closing";
 import { parseTimestamp } from "./dateUtils";
+import { CUTOFF_CONFIG, CUTOFF_SLOTS, getRequiredKeysForCutoff } from "./cutoffUtils";
 import { evaluateReportCompleteness, formatDate, formatNumber } from "./utils";
 
 function fmtVal(
@@ -149,15 +150,24 @@ function SvgScanLine({ size = 16, color = "#e11d48" }: { size?: number; color?: 
 
 /**
  * Render gambar PNG kartu Summary Today Hub (`HubSummaryReportCard`) agar identik secara visual
- * dengan tangkapan layar tombol manual "Confirm Closing & Send Seatalk", untuk Auto Confirm Soko Hub.
+ * dengan tangkapan layar tombol manual "Confirm Closing / Cutoff & Send Seatalk", untuk Auto Confirm Soko Hub.
  */
 export async function generateHubConfirmImageBase64(
-  row: ClosingData
+  row: ClosingData,
+  cutoff?: CutoffSlot
 ): Promise<{ base64: string; width: number; height: number }> {
-  const completeness = evaluateReportCompleteness(row);
-  const manualSet = new Set(row.manual_fields || []);
+  const activeCutoff: CutoffSlot = cutoff || row.cutoff_slot || "C3";
+  const isIntraday = activeCutoff !== "C3";
+  const slotLabel = isIntraday ? CUTOFF_CONFIG[activeCutoff].label : "Closing";
+  const completeness = evaluateReportCompleteness(row, activeCutoff);
+  const allowedManualSet = new Set<string>(getRequiredKeysForCutoff(activeCutoff) as string[]);
+  const manualSet = new Set((row.manual_fields || []).filter((f) => allowedManualSet.has(f)));
   const manualCount = manualSet.size;
   const hasData = Boolean(row.submitted_at);
+  const snapshots = row.cutoff_snapshots;
+  const hasAnySnapshot = Boolean(
+    snapshots && (snapshots.C1 || snapshots.C2 || snapshots.C3)
+  );
 
   const updateTime = row.submitted_at
     ? parseTimestamp(row.submitted_at)?.toLocaleTimeString("id-ID", {
@@ -168,10 +178,12 @@ export async function generateHubConfirmImageBase64(
     : null;
 
   const width = 896;
+  const baseHeight = isIntraday ? 600 : 910;
+  const snapshotExtraHeight = hasAnySnapshot ? 205 : 0;
   const alertExtraHeight = completeness.isComplete
     ? 0
     : 58 + completeness.issues.length * 18;
-  const height = 910 + alertExtraHeight;
+  const height = baseHeight + snapshotExtraHeight + alertExtraHeight;
 
   const renderMetricRow = (
     label: string,
@@ -369,8 +381,31 @@ export async function generateHubConfirmImageBase64(
                         <SvgAlertTriangle size={12} color="#9a3412" />
                       )}
                     </div>
-                    <span>{hasData ? "Sudah Closing" : "Belum Submit"}</span>
+                    <span>
+                      {hasData
+                        ? isIntraday
+                          ? `Sudah Submit ${slotLabel}`
+                          : "Sudah Closing"
+                        : "Belum Submit"}
+                    </span>
                   </div>
+                  {isIntraday && (
+                    <div
+                      style={{
+                        marginLeft: 8,
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        backgroundColor: "#e0f2fe",
+                        color: "#075985",
+                        border: "1px solid #bae6fd",
+                        fontSize: 11,
+                        fontWeight: 700,
+                        display: "flex",
+                      }}
+                    >
+                      {CUTOFF_CONFIG[activeCutoff].badgeLabel}
+                    </div>
+                  )}
                   {manualCount > 0 && (
                     <div
                       style={{
@@ -508,7 +543,9 @@ export async function generateHubConfirmImageBase64(
                 </div>
                 <div style={{ display: "flex", flexDirection: "column" }}>
                   <div style={{ fontWeight: 800, color: "#7f1d1d", marginBottom: 4 }}>
-                    Pemberitahuan: Report Closing &amp; Productivity Belum Lengkap
+                    {isIntraday
+                      ? `Pemberitahuan: Report ${slotLabel} Belum Lengkap`
+                      : "Pemberitahuan: Report Closing & Productivity Belum Lengkap"}
                   </div>
                   {completeness.issues.map((issue, idx) => (
                     <div key={idx} style={{ display: "flex", marginBottom: 2 }}>
@@ -666,62 +703,64 @@ export async function generateHubConfirmImageBase64(
               </div>
             </div>
 
-            <div style={{ display: "flex", flexDirection: "row", marginBottom: 16 }}>
-              {/* Fleet Head Counts */}
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  flex: 1,
-                  borderRadius: 12,
-                  border: "1px solid #e5e7eb",
-                  padding: 16,
-                  marginRight: 16,
-                }}
-              >
-                <div style={{ display: "flex", flexDirection: "row", alignItems: "center", marginBottom: 10 }}>
-                  <div style={{ display: "flex", marginRight: 6 }}>
-                    <SvgUsers size={16} color="#4f46e5" />
+            {!isIntraday && (
+              <div style={{ display: "flex", flexDirection: "row", marginBottom: 16 }}>
+                {/* Fleet Head Counts */}
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    flex: 1,
+                    borderRadius: 12,
+                    border: "1px solid #e5e7eb",
+                    padding: 16,
+                    marginRight: 16,
+                  }}
+                >
+                  <div style={{ display: "flex", flexDirection: "row", alignItems: "center", marginBottom: 10 }}>
+                    <div style={{ display: "flex", marginRight: 6 }}>
+                      <SvgUsers size={16} color="#4f46e5" />
+                    </div>
+                    <span style={{ fontSize: 12, fontWeight: 800, color: "#1f2937", letterSpacing: "0.04em" }}>
+                      FLEET HEAD COUNTS
+                    </span>
                   </div>
-                  <span style={{ fontSize: 12, fontWeight: 800, color: "#1f2937", letterSpacing: "0.04em" }}>
-                    FLEET HEAD COUNTS
-                  </span>
+                  {renderMetricRow("Dedicated 2WH", row.dedicated_actual_2wh, { fieldKey: "dedicated_actual_2wh" })}
+                  {renderMetricRow("Kurir Plus 2WH", row.kurir_plus_actual_2wh, { fieldKey: "kurir_plus_actual_2wh" })}
+                  {renderMetricRow("Dedicated 4WH", row.dedicated_actual_4wh, { fieldKey: "dedicated_actual_4wh" })}
+                  {renderMetricRow("Mitra 2WH", row.mitra_actual_2wh, { fieldKey: "mitra_actual_2wh" })}
+                  {renderMetricRow("Mitra 4WH", row.mitra_actual_4wh, { fieldKey: "mitra_actual_4wh", isLast: true })}
                 </div>
-                {renderMetricRow("Dedicated 2WH", row.dedicated_actual_2wh, { fieldKey: "dedicated_actual_2wh" })}
-                {renderMetricRow("Kurir Plus 2WH", row.kurir_plus_actual_2wh, { fieldKey: "kurir_plus_actual_2wh" })}
-                {renderMetricRow("Dedicated 4WH", row.dedicated_actual_4wh, { fieldKey: "dedicated_actual_4wh" })}
-                {renderMetricRow("Mitra 2WH", row.mitra_actual_2wh, { fieldKey: "mitra_actual_2wh" })}
-                {renderMetricRow("Mitra 4WH", row.mitra_actual_4wh, { fieldKey: "mitra_actual_4wh", isLast: true })}
-              </div>
 
-              {/* Daily Productivity */}
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  flex: 1,
-                  borderRadius: 12,
-                  border: "1px solid #e5e7eb",
-                  padding: 16,
-                }}
-              >
-                <div style={{ display: "flex", flexDirection: "row", alignItems: "center", marginBottom: 10 }}>
-                  <div style={{ display: "flex", marginRight: 6 }}>
-                    <SvgTrendingUp size={16} color="#059669" />
+                {/* Daily Productivity */}
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    flex: 1,
+                    borderRadius: 12,
+                    border: "1px solid #e5e7eb",
+                    padding: 16,
+                  }}
+                >
+                  <div style={{ display: "flex", flexDirection: "row", alignItems: "center", marginBottom: 10 }}>
+                    <div style={{ display: "flex", marginRight: 6 }}>
+                      <SvgTrendingUp size={16} color="#059669" />
+                    </div>
+                    <span style={{ fontSize: 12, fontWeight: 800, color: "#1f2937", letterSpacing: "0.04em" }}>
+                      DAILY PRODUCTIVITY
+                    </span>
                   </div>
-                  <span style={{ fontSize: 12, fontWeight: 800, color: "#1f2937", letterSpacing: "0.04em" }}>
-                    DAILY PRODUCTIVITY
-                  </span>
+                  {renderProdRow("2W Dedicated", row.prod_2w_dedicated, row.target_2w_dedicated)}
+                  {renderProdRow("2W Kurir Plus", row.prod_2w_kurir_plus, row.target_2w_kurir_plus)}
+                  {renderProdRow("4W Dedicated", row.prod_4w_dedicated, row.target_4w_dedicated)}
+                  {renderProdRow("2W Mitra", row.prod_2w_mitra, row.target_2w_mitra, true)}
+                  {renderProdRow("4W Mitra", row.prod_4w_mitra, row.target_4w_mitra, true, true)}
                 </div>
-                {renderProdRow("2W Dedicated", row.prod_2w_dedicated, row.target_2w_dedicated)}
-                {renderProdRow("2W Kurir Plus", row.prod_2w_kurir_plus, row.target_2w_kurir_plus)}
-                {renderProdRow("4W Dedicated", row.prod_4w_dedicated, row.target_4w_dedicated)}
-                {renderProdRow("2W Mitra", row.prod_2w_mitra, row.target_2w_mitra, true)}
-                {renderProdRow("4W Mitra", row.prod_4w_mitra, row.target_4w_mitra, true, true)}
               </div>
-            </div>
+            )}
 
-            {/* Bottom Section: Backlog & Parcel Sweeper */}
+            {/* Bottom Section: Backlog & Expedite (+ Parcel Sweeper di Closing) */}
             <div
               style={{
                 display: "flex",
@@ -736,23 +775,158 @@ export async function generateHubConfirmImageBase64(
                   <SvgScanLine size={16} color="#e11d48" />
                 </div>
                 <span style={{ fontSize: 12, fontWeight: 800, color: "#1f2937", letterSpacing: "0.04em" }}>
-                  BACKLOG, EXPEDITE &amp; PARCEL SWEEPER
+                  {isIntraday ? "BACKLOG & EXPEDITE" : "BACKLOG, EXPEDITE & PARCEL SWEEPER"}
                 </span>
               </div>
-              <div style={{ display: "flex", flexDirection: "row", justifyContent: "space-between" }}>
-                <div style={{ display: "flex", flexDirection: "column", flex: 1, marginRight: 8 }}>
-                  {renderMetricRow("Backlog Total", row.backlog_total, { fieldKey: "backlog_total", color: "#b91c1c" })}
-                  {renderMetricRow("Parcel Sweeper Total", row.parcel_sweeper_total, { fieldKey: "parcel_sweeper_total", isLast: true })}
+              {isIntraday ? (
+                <div style={{ display: "flex", flexDirection: "row", justifyContent: "space-between" }}>
+                  <div style={{ display: "flex", flexDirection: "column", flex: 1, marginRight: 8 }}>
+                    {renderMetricRow("Backlog Total", row.backlog_total, { fieldKey: "backlog_total", color: "#b91c1c", isLast: true })}
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", flex: 1, marginRight: 8 }}>
+                    {renderMetricRow("Backlog % vs Volume", row.backlog_pct, { decimals: 1, suffix: "%", color: "#e11d48", isLast: true })}
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+                    {renderMetricRow("Total Expedite", row.total_expedite, { fieldKey: "total_expedite", color: "#ea580c", isLast: true })}
+                  </div>
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", flex: 1, marginRight: 8 }}>
-                  {renderMetricRow("Backlog % vs Volume", row.backlog_pct, { decimals: 1, suffix: "%", color: "#e11d48" })}
-                  {renderMetricRow("PS Scanned (%)", row.parcel_sweeper_scanned_pct, { fieldKey: "parcel_sweeper_scanned_pct", decimals: 1, suffix: "%", color: "#1d4ed8", isLast: true })}
+              ) : (
+                <div style={{ display: "flex", flexDirection: "row", justifyContent: "space-between" }}>
+                  <div style={{ display: "flex", flexDirection: "column", flex: 1, marginRight: 8 }}>
+                    {renderMetricRow("Backlog Total", row.backlog_total, { fieldKey: "backlog_total", color: "#b91c1c" })}
+                    {renderMetricRow("Parcel Sweeper Total", row.parcel_sweeper_total, { fieldKey: "parcel_sweeper_total", isLast: true })}
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", flex: 1, marginRight: 8 }}>
+                    {renderMetricRow("Backlog % vs Volume", row.backlog_pct, { decimals: 1, suffix: "%", color: "#e11d48" })}
+                    {renderMetricRow("PS Scanned (%)", row.parcel_sweeper_scanned_pct, { fieldKey: "parcel_sweeper_scanned_pct", decimals: 1, suffix: "%", color: "#1d4ed8", isLast: true })}
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+                    {renderMetricRow("Total Expedite", row.total_expedite, { fieldKey: "total_expedite", color: "#ea580c", isLast: true })}
+                  </div>
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
-                  {renderMetricRow("Total Expedite", row.total_expedite, { fieldKey: "total_expedite", color: "#ea580c", isLast: true })}
+              )}
+            </div>
+
+            {/* Progres Intraday Cutoff (C1 -> C2 -> C3) */}
+            {hasAnySnapshot && snapshots && (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  marginTop: 16,
+                  borderRadius: 12,
+                  border: "1px solid #e2e8f0",
+                  padding: 14,
+                }}
+              >
+                <div style={{ display: "flex", flexDirection: "row", alignItems: "center", marginBottom: 10 }}>
+                  <div style={{ display: "flex", marginRight: 6 }}>
+                    <SvgClock size={14} color="#0284c7" />
+                  </div>
+                  <span style={{ fontSize: 12, fontWeight: 800, color: "#1f2937", letterSpacing: "0.04em" }}>
+                    PROGRES INTRADAY CUTOFF (C1 → C2 → C3)
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    borderRadius: 8,
+                    border: "1px solid #e5e7eb",
+                    overflow: "hidden",
+                    fontSize: 11,
+                  }}
+                >
+                  {/* Header Bar */}
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "row",
+                      backgroundColor: "#f8fafc",
+                      borderBottom: "1px solid #e5e7eb",
+                      padding: "7px 10px",
+                      fontWeight: 700,
+                      color: "#475569",
+                    }}
+                  >
+                    <div style={{ display: "flex", flex: 1.55 }}>Cutoff</div>
+                    <div style={{ display: "flex", flex: 1.05, justifyContent: "center" }}>Waktu Submit</div>
+                    <div style={{ display: "flex", flex: 0.85, justifyContent: "flex-end" }}>Total Vol</div>
+                    <div style={{ display: "flex", flex: 0.85, justifyContent: "flex-end" }}>Delivered</div>
+                    <div style={{ display: "flex", flex: 0.85, justifyContent: "flex-end" }}>Delivering</div>
+                    <div style={{ display: "flex", flex: 0.75, justifyContent: "flex-end" }}>OH Vol</div>
+                    <div style={{ display: "flex", flex: 0.75, justifyContent: "flex-end" }}>Backlog</div>
+                    <div style={{ display: "flex", flex: 0.75, justifyContent: "flex-end" }}>Expedite</div>
+                  </div>
+
+                  {/* Rows */}
+                  {CUTOFF_SLOTS.map((slot, idx) => {
+                    const snap = snapshots[slot];
+                    const isCurrentSlot = slot === activeCutoff;
+                    const snapTime = snap?.submitted_at
+                      ? parseTimestamp(snap.submitted_at)?.toLocaleTimeString("id-ID", {
+                          timeZone: "Asia/Jakarta",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        }) ?? snap.submitted_at
+                      : null;
+
+                    return (
+                      <div
+                        key={slot}
+                        style={{
+                          display: "flex",
+                          flexDirection: "row",
+                          alignItems: "center",
+                          padding: "7px 10px",
+                          backgroundColor: isCurrentSlot ? "#f0f9ff" : "#ffffff",
+                          borderBottom: idx < CUTOFF_SLOTS.length - 1 ? "1px solid #f1f5f9" : "none",
+                        }}
+                      >
+                        <div style={{ display: "flex", flexDirection: "row", alignItems: "center", flex: 1.55 }}>
+                          <span style={{ fontWeight: 700, color: "#111827" }}>
+                            {CUTOFF_CONFIG[slot].shortLabel}
+                          </span>
+                          <span style={{ marginLeft: 5, fontSize: 10, color: "#9ca3af" }}>
+                            {`(${CUTOFF_CONFIG[slot].badgeLabel.replace(" WIB", "")})`}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            display: "flex",
+                            flex: 1.05,
+                            justifyContent: "center",
+                            color: snapTime ? "#4b5563" : "#fb923c",
+                            fontWeight: isCurrentSlot ? 700 : 500,
+                          }}
+                        >
+                          {snapTime ? `${snapTime} WIB` : "Belum"}
+                        </div>
+                        <div style={{ display: "flex", flex: 0.85, justifyContent: "flex-end", fontWeight: 700, color: "#4338ca" }}>
+                          {snap ? fmtVal(snap.total_volume) : "-"}
+                        </div>
+                        <div style={{ display: "flex", flex: 0.85, justifyContent: "flex-end", fontWeight: 700, color: "#047857" }}>
+                          {snap ? fmtVal(snap.fleet_delivered) : "-"}
+                        </div>
+                        <div style={{ display: "flex", flex: 0.85, justifyContent: "flex-end", color: "#374151" }}>
+                          {snap ? fmtVal(snap.fleet_delivering) : "-"}
+                        </div>
+                        <div style={{ display: "flex", flex: 0.75, justifyContent: "flex-end", color: "#374151" }}>
+                          {snap ? fmtVal(snap.fleet_oh_volume) : "-"}
+                        </div>
+                        <div style={{ display: "flex", flex: 0.75, justifyContent: "flex-end", fontWeight: 700, color: "#be123c" }}>
+                          {snap ? fmtVal(snap.backlog_total) : "-"}
+                        </div>
+                        <div style={{ display: "flex", flex: 0.75, justifyContent: "flex-end", fontWeight: 700, color: "#ea580c" }}>
+                          {snap ? fmtVal(snap.total_expedite) : "-"}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
       </div>

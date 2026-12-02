@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ClosingData, AnomalyField } from "@/types/closing";
+import { ClosingData, AnomalyField, CutoffSlot } from "@/types/closing";
 import { detectAnomalies } from "@/lib/utils";
 import { AlertTriangle, LayoutGrid, Table as TableIcon } from "lucide-react";
 
@@ -15,6 +15,7 @@ interface Props {
   previousData?: ClosingData | null;
   manualFields?: string[];
   fieldConfidence?: Record<string, number>;
+  cutoff?: CutoffSlot;
 }
 
 const COLS: { key: keyof ClosingData; label: string; type: "text" | "number"; group: string }[] = [
@@ -42,7 +43,7 @@ const COLS: { key: keyof ClosingData; label: string; type: "text" | "number"; gr
   { key: "parcel_sweeper_scanned_pct", label: "Scanned (%)",         type: "number", group: "Parcel Sweeper" },
 ];
 
-const GROUPS = [
+const GROUPS_ALL = [
   "In Hub Status",
   "Fleet Status",
   "Fleet Head Counts",
@@ -50,13 +51,28 @@ const GROUPS = [
   "Parcel Sweeper",
 ];
 
-export function OcrPreviewTable({ rows, onUpdate, previousData, manualFields = [], fieldConfidence = {} }: Props) {
+const GROUPS_INTRADAY = [
+  "In Hub Status",
+  "Fleet Status",
+  "Backlog & Expedite",
+];
+
+export function OcrPreviewTable({
+  rows,
+  onUpdate,
+  previousData,
+  manualFields = [],
+  fieldConfidence = {},
+  cutoff = "C3",
+}: Props) {
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const row = rows[0] || {};
   const manualSet = new Set(manualFields);
+  const activeGroups = cutoff === "C3" ? GROUPS_ALL : GROUPS_INTRADAY;
+  const visibleCols = COLS.filter((c) => activeGroups.includes(c.group));
 
   // Hitung catatan wajib real-time setiap kali user mengedit angka
-  const liveAnomalies = detectAnomalies(row, previousData);
+  const liveAnomalies = detectAnomalies(row, previousData, cutoff);
 
   const anomalyMap = new Map<keyof ClosingData, string>();
   for (const a of liveAnomalies) {
@@ -111,8 +127,8 @@ export function OcrPreviewTable({ rows, onUpdate, previousData, manualFields = [
 
       {viewMode === "cards" ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {GROUPS.map((group) => {
-            const groupCols = COLS.filter((c) => c.group === group);
+          {activeGroups.map((group) => {
+            const groupCols = visibleCols.filter((c) => c.group === group);
             return (
               <div key={group} className="rounded-xl border border-gray-200 bg-gray-50/50 p-4 space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-gray-600 border-b border-gray-200 pb-2">
@@ -182,7 +198,7 @@ export function OcrPreviewTable({ rows, onUpdate, previousData, manualFields = [
               <thead>
                 <tr className="bg-gray-50 border-b border-gray-200">
                   <th className="px-3 py-2.5 text-left text-xs font-semibold text-gray-500 uppercase">#</th>
-                  {COLS.map((c) => (
+                  {visibleCols.map((c) => (
                     <th key={c.key} className="px-2 py-2.5 text-left text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">
                       {c.group && <span className="text-gray-300 dark:text-slate-400 mr-1 font-normal">{c.group} /</span>}
                       {c.label}
@@ -194,7 +210,7 @@ export function OcrPreviewTable({ rows, onUpdate, previousData, manualFields = [
                 {rows.map((r, ri) => (
                   <tr key={ri} className="bg-white hover:bg-gray-50">
                     <td className="px-3 py-1.5 text-xs text-gray-400">{ri + 1}</td>
-                    {COLS.map((col) => {
+                    {visibleCols.map((col) => {
                       const val = r[col.key] as string | number | null | undefined;
                       const warn = anomalyMap.get(col.key);
                       return (

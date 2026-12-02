@@ -11,10 +11,19 @@ import { Modal } from "@/components/ui/modal";
 import { useUserProfileDisplay } from "@/hooks/useAuth";
 import { formatDate, detectAnomalies } from "@/lib/utils";
 import { todayWIB } from "@/lib/dateUtils";
+import {
+  CUTOFF_10_KEYS,
+  CUTOFF_CONFIG,
+  CUTOFF_SLOTS,
+  formatDurationHms,
+  getCutoffWindowStatus,
+  getDefaultInputCutoff,
+  parseCutoffSlot,
+} from "@/lib/cutoffUtils";
 import { parseOcrText, detectParcelSweeperDates, extractBacklogSparse, extractExpediteSparse, isParcelSweeperPage } from "@/lib/ocrParser";
 import { mergeOcrBatches } from "@/lib/ocrMerger";
 import { runOcrLocally, OcrCancelledError } from "@/lib/ocrClient";
-import { ClosingData, AnomalyField } from "@/types/closing";
+import { ClosingData, AnomalyField, CutoffSlot } from "@/types/closing";
 import {
   ScanText,
   Upload,
@@ -26,6 +35,7 @@ import {
   ArrowRight,
   Loader2,
   Clock,
+  Lock,
   XCircle,
   ShieldAlert,
 } from "lucide-react";
@@ -63,7 +73,8 @@ const NUM_FIELDS: (keyof ClosingData)[] = [
   "parcel_sweeper_scanned_pct",
 ];
 
-const DRAFT_STORAGE_KEY = "closing_spx_draft_v1";
+const DRAFT_STORAGE_KEY_PREFIX = "closing_spx_draft_v2_";
+const getDraftStorageKey = (slot: CutoffSlot) => `${DRAFT_STORAGE_KEY_PREFIX}${slot}`;
 
 /** Validasi tanggal Parcel Sweeper terhadap tanggal closing yang dipilih user. */
 function getParcelSweeperDateError(
@@ -147,7 +158,17 @@ function UnifiedInputContent() {
     rowCount: number;
   }>({ isDone: false, rowCount: 0 });
 
-  // ── State Input Closing ───────────────────────────────────
+  // ── State Input Closing / Cutoff ──────────────────────────
+  const [selectedCutoff, setSelectedCutoff] = useState<CutoffSlot>(() => {
+    const param = searchParams.get("cutoff");
+    return param ? parseCutoffSlot(param) : getDefaultInputCutoff(todayWIB());
+  });
+  const [nowTick, setNowTick] = useState<Date>(() => new Date());
+  const [todayCutoffStatus, setTodayCutoffStatus] = useState<Record<CutoffSlot, boolean>>({
+    C1: false,
+    C2: false,
+    C3: false,
+  });
   const [screenshots, setScreenshots] = useState<string[]>([]);
   const [ocrRow, setOcrRow] = useState<OcrRow | null>(null);
   const [detectedDate, setDetectedDate] = useState<string>(() => todayWIB());
@@ -156,7 +177,7 @@ function UnifiedInputContent() {
   const [pendingData, setPendingData] = useState<ClosingData | null>(null);
   const [previousData, setPreviousData] = useState<ClosingData | null>(null);
   const [recentHistory, setRecentHistory] = useState<ClosingData[]>([]);
-const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
+  const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
   const [fieldConfidence, setFieldConfidence] = useState<Record<string, number>>({});
   const [ocrEngine, setOcrEngine] = useState<"paddle" | "tesseract" | null>(null);
   const [manualFields, setManualFields] = useState<string[]>([]);
@@ -168,14 +189,24 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
   const ocrBusyRef = useRef(false);
   const runOcrRef = useRef<((targetImages: string[]) => Promise<void>) | null>(null);
 
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const windowStatus = getCutoffWindowStatus(selectedCutoff, detectedDate, nowTick);
+  const isCutoffLocked = !windowStatus.isOpen;
+  const activeCutoffCfg = CUTOFF_CONFIG[selectedCutoff];
   const isProcessing = pageState === "processing";
   const isSaving = pageState === "saving";
-  const activeAnomalies = ocrRow ? detectAnomalies(ocrRow) : [];
+  const activeAnomalies = ocrRow ? detectAnomalies(ocrRow, previousData, selectedCutoff) : [];
   const hasAnomalies = activeAnomalies.length > 0;
 
   const isTodayClosingSaved =
     pageState === "done" ||
-    recentHistory.some((item) => item.tanggal === todayWIB());
+    todayCutoffStatus[selectedCutoff] ||
+    (selectedCutoff === "C3" &&
+      recentHistory.some((item) => item.tanggal === todayWIB()));
 
   // Gabungkan hasil baru ke ocrRow yang sudah ada (angka baru selalu menimpa data lama untuk kolom yang sama)
   const mergeIntoOcrRow = useCallback(
@@ -183,8 +214,14 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
       const nextDate = dateDetected || detectedDate;
       if (dateDetected) setDetectedDate(dateDetected);
 
+      const allowedKeys =
+        selectedCutoff === "C3" ? null : new Set<string>(CUTOFF_10_KEYS as string[]);
       const autoEntries = Object.entries(incoming).filter(
-        ([, v]) => v !== null && v !== undefined && v !== ""
+        ([k, v]) =>
+          v !== null &&
+          v !== undefined &&
+          v !== "" &&
+          (!allowedKeys || allowedKeys.has(k))
       );
       const autoKeys = autoEntries.map(([k]) => k);
 
@@ -195,6 +232,7 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
         }
         merged.nama_hub = hubName || (merged.nama_hub as string) || "";
         merged.tanggal = nextDate;
+        merged.cutoff_slot = selectedCutoff;
         merged.anomalies = [];
         return merged as unknown as OcrRow;
       });
@@ -204,26 +242,35 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
       setPendingData(null);
       setPageState("preview");
     },
-    [detectedDate, hubName]
+    [detectedDate, hubName, selectedCutoff]
   );
 
-  // Ambil riwayat closing hub & data kemarin
+  // Ambil riwayat closing hub & status 3 cutoff hari ini
   useEffect(() => {
     if (!hubName) return;
-    fetch(`/api/closing?date=${encodeURIComponent(detectedDate)}`)
+    fetch(
+      `/api/closing?date=${encodeURIComponent(detectedDate)}&cutoff=${encodeURIComponent(selectedCutoff)}`
+    )
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
         if (!json) return;
         setPreviousData(json.previous || null);
         setRecentHistory(json.recentHistory || []);
+        if (json.todayStatus) {
+          setTodayCutoffStatus({
+            C1: Boolean(json.todayStatus.C1),
+            C2: Boolean(json.todayStatus.C2),
+            C3: Boolean(json.todayStatus.C3),
+          });
+        }
       })
       .catch(() => {});
-  }, [hubName, detectedDate]);
+  }, [hubName, detectedDate, selectedCutoff, pageState]);
 
-  // Pulihkan draft dari localStorage
+  // Pulihkan draft per slot cutoff dari localStorage
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+      const raw = localStorage.getItem(getDraftStorageKey(selectedCutoff));
       if (!raw) return;
       const saved = JSON.parse(raw) as {
         row: OcrRow;
@@ -233,21 +280,25 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
       };
       if (saved?.row && Date.now() - (saved.ts || 0) < 12 * 3600 * 1000) {
         setOcrRow(saved.row);
-        if (saved.date) setDetectedDate(saved.date);
+        if (selectedCutoff === "C3" && saved.date) {
+          setDetectedDate(saved.date);
+        } else if (selectedCutoff !== "C3") {
+          setDetectedDate(todayWIB());
+        }
         if (Array.isArray(saved.manualFields)) setManualFields(saved.manualFields);
         setPageState("preview");
       }
     } catch {
       // abaikan
     }
-  }, []);
+  }, [selectedCutoff]);
 
-  // Simpan draft otomatis ke localStorage
+  // Simpan draft otomatis ke localStorage per cutoff
   useEffect(() => {
     try {
       if (ocrRow && pageState === "preview") {
         localStorage.setItem(
-          DRAFT_STORAGE_KEY,
+          getDraftStorageKey(selectedCutoff),
           JSON.stringify({
             row: ocrRow,
             date: detectedDate,
@@ -259,7 +310,26 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
     } catch {
       // abaikan
     }
-  }, [ocrRow, detectedDate, manualFields, pageState]);
+  }, [ocrRow, detectedDate, manualFields, pageState, selectedCutoff]);
+
+  const handleSelectCutoff = useCallback(
+    (nextCutoff: CutoffSlot) => {
+      if (nextCutoff === selectedCutoff) return;
+      setSelectedCutoff(nextCutoff);
+      if (nextCutoff !== "C3") {
+        setDetectedDate(todayWIB());
+      }
+      setScreenshots([]);
+      setOcrRow(null);
+      setOcrConfidence(null);
+      setFieldConfidence({});
+      setOcrEngine(null);
+      setManualFields([]);
+      setPendingData(null);
+      setPageState("idle");
+    },
+    [selectedCutoff]
+  );
 
   // Sinkronkan nama_hub & tanggal di ocrRow
   useEffect(() => {
@@ -293,6 +363,11 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
         i.type.startsWith("image/")
       );
       if (items.length > 0) {
+        if (isCutoffLocked) {
+          e.preventDefault();
+          toast.error(windowStatus.reason || "Pengisian cutoff sedang terkunci.");
+          return;
+        }
         if (ocrBusyRef.current || pageState === "processing") {
           toast("Proses OCR masih berjalan, tunggu sebentar...");
           return;
@@ -342,22 +417,31 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
         (isParcelSweeperPage(text) ||
           /transported|received|delivering|delivered|backlog|expedite|2wh|4wh/i.test(text))
       ) {
+        if (isCutoffLocked) {
+          e.preventDefault();
+          toast.error(windowStatus.reason || "Pengisian cutoff sedang terkunci.");
+          return;
+        }
         e.preventDefault();
         const psDates = detectParcelSweeperDates(text);
         const parsed = parseOcrText(text);
 
-        const psErr = getParcelSweeperDateError(
-          psDates,
-          detectedDate,
-          "Ditolak: Tanggal pada halaman Parcel Sweeper"
-        );
-        if (psErr) {
-          toast.error(psErr, { duration: 6000 });
-          return;
+        if (selectedCutoff === "C3") {
+          const psErr = getParcelSweeperDateError(
+            psDates,
+            detectedDate,
+            "Ditolak: Tanggal pada halaman Parcel Sweeper"
+          );
+          if (psErr) {
+            toast.error(psErr, { duration: 6000 });
+            return;
+          }
         }
 
+        const allowedKeys =
+          selectedCutoff === "C3" ? null : new Set<string>(CUTOFF_10_KEYS as string[]);
         const extractedEntries = Object.entries(parsed.row).filter(
-          ([, v]) => v !== null && v !== undefined
+          ([k, v]) => v !== null && v !== undefined && (!allowedKeys || allowedKeys.has(k))
         );
         const countFields = extractedEntries.length;
         if (countFields > 0) {
@@ -389,7 +473,7 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
     };
     window.addEventListener("paste", handler);
     return () => window.removeEventListener("paste", handler);
-  }, [activeTab, detectedDate, mergeIntoOcrRow, screenshots, pageState]);
+  }, [activeTab, detectedDate, mergeIntoOcrRow, screenshots, pageState, selectedCutoff, isCutoffLocked, windowStatus.reason]);
 
   const runOcrForImages = async (targetImages: string[]) => {
     if (!targetImages.length) {
@@ -762,18 +846,20 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
           fieldConf[k] = score;
         }
 
-        if (isPs && psDates.length === 0) {
-          throw new Error(
-            `Tanggal Parcel Sweeper pada screenshot #${idx + 1} tidak terdeteksi. Pastikan tanggal terlihat jelas di screenshot.`
+        if (selectedCutoff === "C3") {
+          if (isPs && psDates.length === 0) {
+            throw new Error(
+              `Tanggal Parcel Sweeper pada screenshot #${idx + 1} tidak terdeteksi. Pastikan tanggal terlihat jelas di screenshot.`
+            );
+          }
+          const psErr = getParcelSweeperDateError(
+            psDates,
+            detectedDate,
+            `Tanggal Parcel Sweeper pada screenshot #${idx + 1}`
           );
-        }
-        const psErr = getParcelSweeperDateError(
-          psDates,
-          detectedDate,
-          `Tanggal Parcel Sweeper pada screenshot #${idx + 1}`
-        );
-        if (psErr) {
-          throw new Error(psErr);
+          if (psErr) {
+            throw new Error(psErr);
+          }
         }
 
         batches.push(parsed);
@@ -878,21 +964,30 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
       setDetectedDate(today);
       return;
     }
+    if (val !== today && selectedCutoff !== "C3") {
+      setSelectedCutoff("C3");
+      toast("Tanggal selain hari ini otomatis diarahkan ke Cutoff 3 (Closing).");
+    }
     setDetectedDate(val);
     setPendingData(null);
   };
 
   const handleSubmit = async (overwrite = false) => {
     if (!ocrRow) return;
+    if (isCutoffLocked) {
+      toast.error(windowStatus.reason || "Waktu pengisian cutoff sedang terkunci.");
+      return;
+    }
     const baseData =
       overwrite && pendingData ? pendingData : (ocrRow as ClosingData);
     const data: ClosingData = {
       ...baseData,
       nama_hub: hubName || baseData.nama_hub || "",
       tanggal: detectedDate,
+      cutoff_slot: selectedCutoff,
       manual_fields: manualFields,
     };
-    const notes = detectAnomalies(data);
+    const notes = detectAnomalies(data, previousData, selectedCutoff);
     if (notes.length > 0) {
       toast.error(
         `Tidak bisa menyimpan: masih ada ${notes.length} catatan yang belum diperbaiki.`
@@ -904,7 +999,7 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
       const res = await fetch("/api/closing", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ data, overwrite }),
+        body: JSON.stringify({ data, cutoff: selectedCutoff, overwrite }),
       });
       const json = await res.json();
       if (res.status === 409 && json.duplicate) {
@@ -914,7 +1009,10 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
         return;
       }
       if (!res.ok) throw new Error(json.error || "Gagal menyimpan");
-      localStorage.removeItem(DRAFT_STORAGE_KEY);
+      localStorage.removeItem(getDraftStorageKey(selectedCutoff));
+      setTodayCutoffStatus((prev) =>
+        detectedDate === todayWIB() ? { ...prev, [selectedCutoff]: true } : prev
+      );
       toast.success(json.message || "Data berhasil disimpan!");
       setPageState("done");
     } catch (err) {
@@ -932,7 +1030,8 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
         e.key === "Enter" &&
         pageState === "preview" &&
         ocrRow &&
-        !hasAnomalies
+        !hasAnomalies &&
+        !isCutoffLocked
       ) {
         e.preventDefault();
         handleSubmit(false);
@@ -952,12 +1051,13 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
   };
 
   const handleLoadHistoryItem = (item: ClosingData) => {
+    setSelectedCutoff("C3");
     setDetectedDate(item.tanggal);
     setOcrRow({ ...item, anomalies: [] });
     setManualFields(item.manual_fields || []);
     setPendingData(null);
     setPageState("preview");
-    toast.success(`Data tanggal ${formatDate(item.tanggal)} dimuat untuk diedit.`);
+    toast.success(`Data Closing tanggal ${formatDate(item.tanggal)} dimuat untuk diedit.`);
   };
 
   const handleReset = () => {
@@ -971,7 +1071,7 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
     setPageState("idle");
     setPendingData(null);
     try {
-      localStorage.removeItem(DRAFT_STORAGE_KEY);
+      localStorage.removeItem(getDraftStorageKey(selectedCutoff));
     } catch {}
   };
 
@@ -1174,30 +1274,119 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
               </div>
             </div>
             <h2 className="text-xl font-bold text-gray-900 mb-2">
-              Data Closing Berhasil Disimpan!
+              Data {activeCutoffCfg.label} Berhasil Disimpan!
             </h2>
             <p className="text-gray-500 mb-6">
-              Data closing <strong>{hubName}</strong> tanggal{" "}
+              Data {activeCutoffCfg.label} <strong>{hubName}</strong> tanggal{" "}
               <strong>{formatDate(detectedDate)}</strong> tersimpan.
             </p>
             <div className="flex flex-wrap justify-center gap-3">
               <Button variant="outline" onClick={handleReset}>
-                <Upload className="h-4 w-4" /> Input Closing Baru
+                <Upload className="h-4 w-4" /> Input {activeCutoffCfg.shortLabel} Baru
               </Button>
-              <Link href="/dashboard">
-                <Button variant="outline">Lihat Dashboard Closing</Button>
+              <Link href={`/dashboard?cutoff=${selectedCutoff}`}>
+                <Button variant="outline">Lihat Dashboard {activeCutoffCfg.shortLabel}</Button>
               </Link>
-              <Button
-                onClick={() => switchTab("productivity")}
-                className="bg-blue-600 hover:bg-blue-700 text-white"
-              >
-                Lanjut ke Input Productivity Kurir
-                <ArrowRight className="h-4 w-4" />
-              </Button>
+              {selectedCutoff === "C3" && (
+                <Button
+                  onClick={() => switchTab("productivity")}
+                  className="bg-blue-600 hover:bg-blue-700 text-white"
+                >
+                  Lanjut ke Input Productivity Kurir
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              )}
             </div>
           </div>
         ) : (
           <>
+            {/* Selector 3 Cutoff Time (Strict Lock pada C1 & C2, Bebas pada C3) */}
+            <div className="bg-white rounded-2xl border border-slate-300/75 dark:border-slate-700/80 border-t-[3px] border-t-amber-500 dark:border-t-amber-400 shadow-sm p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div className="flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-amber-600 dark:text-amber-300" />
+                  <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100">
+                    Pilih Periode Cutoff Report
+                  </h2>
+                </div>
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  C1 &amp; C2 terkunci otomatis di luar jadwal WIB · C3 bebas diisi sesuai tanggal
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {CUTOFF_SLOTS.map((slot) => {
+                  const cfg = CUTOFF_CONFIG[slot];
+                  const isActive = selectedCutoff === slot;
+                  const slotStatus = getCutoffWindowStatus(slot, todayWIB(), nowTick);
+                  const isSubmittedToday = todayCutoffStatus[slot];
+                  const isPastDateDisabled = detectedDate !== todayWIB() && slot !== "C3";
+
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      onClick={() => handleSelectCutoff(slot)}
+                      title={
+                        isPastDateDisabled
+                          ? `${cfg.label} hanya untuk Hari H (klik untuk kembali ke hari ini)`
+                          : `${cfg.label} (${cfg.windowLabel})`
+                      }
+                      className={`text-left rounded-xl border-2 p-3 transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                        isActive
+                          ? "border-rose-500 bg-rose-50/70 dark:bg-rose-950/35 dark:border-rose-400 shadow-sm ring-2 ring-rose-500/15"
+                          : "border-slate-200 dark:border-slate-700/80 bg-slate-50/60 dark:bg-slate-900/40 hover:border-slate-300 dark:hover:border-slate-600"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`text-sm font-extrabold ${
+                            isActive ? "text-rose-900 dark:text-rose-100" : "text-slate-800 dark:text-slate-100"
+                          }`}
+                        >
+                          {cfg.label}
+                        </span>
+                        <div className="flex items-center gap-1 flex-wrap justify-end">
+                          {isSubmittedToday && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-400/35">
+                              ✓ Sudah Diinput
+                            </span>
+                          )}
+                          {slot !== "C3" ? (
+                            slotStatus.isOpen ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-200 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/35 tabular-nums">
+                                <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
+                                Buka · {formatDurationHms(slotStatus.remainingSec ?? 0).mm}:
+                                {formatDurationHms(slotStatus.remainingSec ?? 0).ss}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200/80 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-600">
+                                <Lock className="h-2.5 w-2.5" />
+                                Terkunci
+                              </span>
+                            )
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-400/35">
+                              {slotStatus.isLiveWindow ? "● Jadwal Live" : "Bebas Tanggal"}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="font-semibold">{cfg.badgeLabel}</span>
+                        <span>
+                          {slot === "C3"
+                            ? "Wajib Lengkap (17 Kolom)"
+                            : "In Hub, Fleet, Backlog, Expedite"}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Pemilih Tanggal Closing */}
             <div className="bg-white rounded-2xl border border-slate-300/75 dark:border-slate-700/80 border-l-4 border-l-rose-600 dark:border-l-rose-500 shadow-sm p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-3">
@@ -1210,25 +1399,32 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
                       htmlFor="closing-date-picker"
                       className="font-bold text-sm sm:text-base text-gray-900"
                     >
-                      Tanggal Closing:
+                      Tanggal {activeCutoffCfg.shortLabel}:
                     </label>
                     <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg text-sm font-extrabold bg-rose-100 text-rose-800 border border-rose-200 tabular-nums">
                       {formatDate(detectedDate)}
                     </span>
-                    {detectedDate !== todayWIB() && (
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">
-                        Tanggal Lain / Susulan
+                    {selectedCutoff !== "C3" ? (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-100 text-sky-800 border border-sky-200">
+                        Khusus Hari H ({activeCutoffCfg.badgeLabel})
                       </span>
+                    ) : (
+                      detectedDate !== todayWIB() && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">
+                          Tanggal Lain / Susulan
+                        </span>
+                      )
                     )}
                   </div>
                   <p className="text-gray-500 mt-1">
-                    Default hari ini. Ubah tanggal jika ingin menginput atau
-                    memperbaiki closing tanggal sebelumnya.
+                    {selectedCutoff === "C3"
+                      ? "Default hari ini. Ubah tanggal jika ingin menginput atau memperbaiki closing tanggal sebelumnya."
+                      : "Cutoff 1 & 2 hanya dapat diisi untuk hari ini pada jam jadwal WIB yang ditentukan."}
                   </p>
                 </div>
               </div>
               <div className="flex items-center gap-2.5 flex-shrink-0">
-                {detectedDate !== todayWIB() && (
+                {selectedCutoff === "C3" && detectedDate !== todayWIB() && (
                   <Button
                     type="button"
                     variant="outline"
@@ -1244,13 +1440,56 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
                     type="date"
                     value={detectedDate}
                     max={todayWIB()}
+                    disabled={selectedCutoff !== "C3"}
                     onChange={(e) => handleClosingDateChange(e.target.value)}
-                    className="px-4 py-2 text-base sm:text-lg font-extrabold tracking-wide rounded-lg border-0 bg-white text-rose-950 focus:outline-none focus:ring-2 focus:ring-rose-500 cursor-pointer tabular-nums"
+                    className="px-4 py-2 text-base sm:text-lg font-extrabold tracking-wide rounded-lg border-0 bg-white text-rose-950 focus:outline-none focus:ring-2 focus:ring-rose-500 cursor-pointer tabular-nums disabled:opacity-65 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
             </div>
 
+            {isCutoffLocked ? (
+              <div className="bg-white rounded-2xl border border-rose-200 dark:border-rose-500/35 border-t-[3px] border-t-rose-500 shadow-sm p-8 text-center space-y-4">
+                <div className="w-14 h-14 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-rose-300 flex items-center justify-center mx-auto">
+                  <Lock className="h-7 w-7" />
+                </div>
+                <div className="max-w-lg mx-auto space-y-1.5">
+                  <div className="flex items-center justify-center gap-2 flex-wrap">
+                    <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                      {activeCutoffCfg.label} Sedang Terkunci (Strict Lock)
+                    </h2>
+                    {todayCutoffStatus[selectedCutoff] && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        ✓ Sudah Diinput Hari Ini
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {windowStatus.reason}
+                  </p>
+                  {windowStatus.opensInSec !== null && (
+                    <p className="text-sm font-mono font-extrabold text-sky-700 dark:text-sky-300 pt-1 tabular-nums">
+                      Dibuka dalam {formatDurationHms(windowStatus.opensInSec).text}
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                  <Button
+                    type="button"
+                    onClick={() => handleSelectCutoff("C3")}
+                  >
+                    Isi Cutoff 3 (Closing)
+                    <ArrowRight className="h-4 w-4" />
+                  </Button>
+                  <Link href={`/dashboard?cutoff=${selectedCutoff}`}>
+                    <Button type="button" variant="outline">
+                      Lihat Dashboard {activeCutoffCfg.shortLabel}
+                    </Button>
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <>
             {/* Step 1 — Screenshot zone */}
             <div className="bg-white rounded-2xl border border-slate-300/75 dark:border-slate-700/80 border-t-[3px] border-t-rose-600 dark:border-t-rose-500 shadow-sm p-6">
               <div className="flex items-center gap-2 mb-4">
@@ -1258,14 +1497,15 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
                   1
                 </span>
                 <h2 className="text-base font-semibold text-gray-800">
-                  Paste Teks atau Screenshot FMS
+                  Paste Teks atau Screenshot FMS ({activeCutoffCfg.label})
                 </h2>
                 <span className="text-xs text-gray-400 ml-auto">
-                  Bisa gabungkan beberapa kali paste (Operation Progress +
-                  Ringkasan Hub + Parcel Sweeper)
+                  {selectedCutoff === "C3"
+                    ? "Bisa gabungkan beberapa kali paste (Operation Progress + Ringkasan Hub + Parcel Sweeper)"
+                    : "Cukup gabungkan In Hub & Fleet Status + Backlog & To Expedite"}
                 </span>
               </div>
-              <OcrExampleGuide />
+              <OcrExampleGuide cutoff={selectedCutoff} />
               <ScreenshotZone
                 screenshots={screenshots}
                 onAdd={(b) => setScreenshots((p) => [...p, b])}
@@ -1355,8 +1595,9 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
                       type="date"
                       value={detectedDate}
                       max={todayWIB()}
+                      disabled={selectedCutoff !== "C3"}
                       onChange={(e) => handleClosingDateChange(e.target.value)}
-                      className="px-2.5 py-1 text-sm font-semibold rounded-lg border border-gray-300 bg-white text-gray-800 focus:outline-none focus:ring-2 focus:ring-red-400"
+                      className="px-2.5 py-1 text-sm font-semibold rounded-lg border border-gray-300 bg-white text-gray-800 focus:outline-none focus:ring-2 focus:ring-red-400 disabled:opacity-65"
                     />
                   </label>
                 </div>
@@ -1367,6 +1608,7 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
                   previousData={previousData}
                   fieldConfidence={fieldConfidence}
                   manualFields={manualFields}
+                  cutoff={selectedCutoff}
                 />
 
                 <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-4">
@@ -1389,19 +1631,23 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
                     <Button
                       onClick={() => handleSubmit(false)}
                       loading={isSaving}
-                      disabled={hasAnomalies || isSaving}
+                      disabled={hasAnomalies || isSaving || isCutoffLocked}
                       title={
-                        hasAnomalies
+                        isCutoffLocked
+                          ? windowStatus.reason || "Cutoff terkunci"
+                          : hasAnomalies
                           ? `Lengkapi ${activeAnomalies.length} catatan terlebih dahulu`
                           : undefined
                       }
                     >
                       <CheckCircle2 className="h-4 w-4" />
-                      Simpan Data Closing
+                      Simpan Data {activeCutoffCfg.shortLabel}
                     </Button>
                   </div>
                 </div>
               </div>
+            )}
+              </>
             )}
 
             {/* Riwayat Singkat 7 Hari Terakhir Hub Ini */}
@@ -1454,7 +1700,7 @@ const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
           open={overwriteModal}
           onOpenChange={setOverwriteModal}
           title="Data Sudah Ada"
-          description={`Data closing ${hubName} untuk tanggal ${formatDate(
+          description={`Data ${activeCutoffCfg.label} ${hubName} untuk tanggal ${formatDate(
             detectedDate
           )} sudah ada. Timpa data lama?`}
         >

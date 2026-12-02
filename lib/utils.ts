@@ -1,8 +1,15 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { ClosingData, AnomalyField, ClosingRowWithAnomalies } from "@/types/closing";
+import {
+  ClosingData,
+  AnomalyField,
+  ClosingRowWithAnomalies,
+  CutoffSlot,
+  CutoffSnapshotSummary,
+} from "@/types/closing";
 import { format } from "date-fns";
 import { normalizeToYMD } from "./dateUtils";
+import { CUTOFF_10_KEYS, CUTOFF_CONFIG, parseCutoffSlot } from "./cutoffUtils";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -39,33 +46,42 @@ export function formatPercent(value: number | null | undefined): string {
 // ── Validasi anomali & cross-validation bisnis ───────────────
 export function detectAnomalies(
   row: Partial<ClosingData>,
-  previousData?: ClosingData | null
+  _previousData?: ClosingData | null,
+  cutoff: CutoffSlot = "C3"
 ): AnomalyField[] {
   const anomalies: AnomalyField[] = [];
 
   if (!row.nama_hub?.trim())
     anomalies.push({ field: "nama_hub", reason: "Nama hub kosong" });
 
-  // Semua 17 field angka wajib diisi (tidak boleh kosong / null)
-  const requiredFields: { key: keyof ClosingData; label: string }[] = [
-    { key: "in_hub_transported",          label: "Transported" },
-    { key: "in_hub_received",             label: "Received" },
-    { key: "in_hub_assigning",            label: "Assigning" },
-    { key: "in_hub_assigned",             label: "Assigned" },
-    { key: "fleet_delivering",            label: "Delivering (Volume)" },
-    { key: "fleet_delivered",             label: "Delivered" },
-    { key: "fleet_oh_volume",             label: "On-hold Volume" },
-    { key: "fleet_oh_total",              label: "On-hold Total" },
-    { key: "dedicated_actual_2wh",        label: "Dedicated 2WH" },
-    { key: "kurir_plus_actual_2wh",       label: "Kurir Plus 2WH" },
-    { key: "dedicated_actual_4wh",        label: "Dedicated 4WH" },
-    { key: "mitra_actual_2wh",            label: "Mitra 2WH" },
-    { key: "mitra_actual_4wh",            label: "Mitra 4WH" },
-    { key: "backlog_total",               label: "Backlog" },
-    { key: "total_expedite",              label: "To Expedite" },
-    { key: "parcel_sweeper_total",        label: "Parcel Sweeper Total" },
-    { key: "parcel_sweeper_scanned_pct",  label: "Parcel Sweeper Scanned (%)" },
+  // 10 field inti (dipakai di Cutoff 1, Cutoff 2, dan bagian inti Cutoff 3)
+  const core10Fields: { key: keyof ClosingData; label: string }[] = [
+    { key: "in_hub_transported", label: "Transported" },
+    { key: "in_hub_received",    label: "Received" },
+    { key: "in_hub_assigning",   label: "Assigning" },
+    { key: "in_hub_assigned",    label: "Assigned" },
+    { key: "fleet_delivering",   label: "Delivering (Volume)" },
+    { key: "fleet_delivered",    label: "Delivered" },
+    { key: "fleet_oh_volume",    label: "On-hold Volume" },
+    { key: "fleet_oh_total",     label: "On-hold Total" },
+    { key: "backlog_total",      label: "Backlog" },
+    { key: "total_expedite",     label: "To Expedite" },
   ];
+
+  // 7 field tambahan khusus Cutoff 3 (Closing)
+  const closingOnlyFields: { key: keyof ClosingData; label: string }[] = [
+    { key: "dedicated_actual_2wh",       label: "Dedicated 2WH" },
+    { key: "kurir_plus_actual_2wh",      label: "Kurir Plus 2WH" },
+    { key: "dedicated_actual_4wh",       label: "Dedicated 4WH" },
+    { key: "mitra_actual_2wh",           label: "Mitra 2WH" },
+    { key: "mitra_actual_4wh",           label: "Mitra 4WH" },
+    { key: "parcel_sweeper_total",       label: "Parcel Sweeper Total" },
+    { key: "parcel_sweeper_scanned_pct", label: "Parcel Sweeper Scanned (%)" },
+  ];
+
+  const requiredFields =
+    cutoff === "C3" ? [...core10Fields, ...closingOnlyFields] : core10Fields;
+
   for (const rf of requiredFields) {
     const val = row[rf.key];
     if (val === null || val === undefined || (typeof val === "number" && isNaN(val))) {
@@ -80,8 +96,9 @@ export function detectAnomalies(
       anomalies.push({ field: rf.key, reason: `${rf.label} tidak boleh negatif (${v})` });
   }
 
-  // Persentase Parcel Sweeper harus 0 - 100%
+  // Persentase Parcel Sweeper harus 0 - 100% (hanya Cutoff 3)
   if (
+    cutoff === "C3" &&
     row.parcel_sweeper_scanned_pct != null &&
     row.parcel_sweeper_scanned_pct > 100
   ) {
@@ -122,37 +139,56 @@ export interface ReportCompletenessResult {
 }
 
 /**
- * Validasi terpusat kelengkapan Report Closing & Daily Productivity untuk sebuah Hub.
- * Digunakan sebagai guard sebelum Confirm Closing & pemberitahuan di Summary Report.
+ * Validasi terpusat kelengkapan Report Closing / Cutoff & Daily Productivity untuk sebuah Hub.
+ * Digunakan sebagai guard sebelum Confirm & pemberitahuan di Summary Report.
  */
 export function evaluateReportCompleteness(
-  row: Partial<ClosingData> | null | undefined
+  row: Partial<ClosingData> | null | undefined,
+  cutoff: CutoffSlot = "C3"
 ): ReportCompletenessResult {
+  const isIntraday = cutoff !== "C3";
+  const slotLabel = isIntraday ? CUTOFF_CONFIG[cutoff].label : "Closing";
+
   if (!row) {
     return {
       isComplete: false,
       closingSubmitted: false,
       closingAnomalies: [],
-      hasAnyProductivity: false,
+      hasAnyProductivity: isIntraday,
       missingProductivityLabels: [],
-      issues: ["Data Closing & Daily Productivity untuk Hub ini belum tersedia."],
+      issues: [
+        isIntraday
+          ? `Report ${slotLabel} untuk Hub ini belum tersedia.`
+          : "Data Closing & Daily Productivity untuk Hub ini belum tersedia.",
+      ],
     };
   }
 
   const issues: string[] = [];
   const closingSubmitted = Boolean(row.submitted_at && String(row.submitted_at).trim());
-  const closingAnomalies = detectAnomalies(row);
+  const closingAnomalies = detectAnomalies(row, undefined, cutoff);
 
   if (!closingSubmitted) {
-    issues.push("Report Closing belum disubmit untuk tanggal ini.");
+    issues.push(`Report ${slotLabel} belum disubmit untuk tanggal ini.`);
   } else if (closingAnomalies.length > 0) {
     const previewReasons = closingAnomalies
       .slice(0, 3)
       .map((a) => a.reason)
       .join(", ");
     issues.push(
-      `Data Closing belum lengkap (${closingAnomalies.length} kolom: ${previewReasons}${closingAnomalies.length > 3 ? ", ..." : ""}).`
+      `Data ${slotLabel} belum lengkap (${closingAnomalies.length} kolom: ${previewReasons}${closingAnomalies.length > 3 ? ", ..." : ""}).`
     );
+  }
+
+  if (isIntraday) {
+    return {
+      isComplete: closingSubmitted && closingAnomalies.length === 0,
+      closingSubmitted,
+      closingAnomalies,
+      hasAnyProductivity: true,
+      missingProductivityLabels: [],
+      issues,
+    };
   }
 
   const prodPairs: {
@@ -195,6 +231,47 @@ export function evaluateReportCompleteness(
     hasAnyProductivity,
     missingProductivityLabels,
     issues,
+  };
+}
+
+export function computeTotalVolume(row: Partial<ClosingData>): number | null {
+  const hasAnyVolumeField =
+    row.in_hub_transported !== null && row.in_hub_transported !== undefined ||
+    row.in_hub_received !== null && row.in_hub_received !== undefined ||
+    row.in_hub_assigning !== null && row.in_hub_assigning !== undefined ||
+    row.in_hub_assigned !== null && row.in_hub_assigned !== undefined ||
+    row.fleet_delivering !== null && row.fleet_delivering !== undefined ||
+    row.fleet_delivered !== null && row.fleet_delivered !== undefined ||
+    row.fleet_oh_volume !== null && row.fleet_oh_volume !== undefined;
+
+  if (!hasAnyVolumeField) return null;
+  return (
+    (row.in_hub_transported || 0) +
+    (row.in_hub_received || 0) +
+    (row.in_hub_assigning || 0) +
+    (row.in_hub_assigned || 0) +
+    (row.fleet_delivering || 0) +
+    (row.fleet_delivered || 0) +
+    (row.fleet_oh_volume || 0)
+  );
+}
+
+export function toCutoffSnapshot(
+  row: ClosingData,
+  cutoff: CutoffSlot
+): CutoffSnapshotSummary {
+  return {
+    cutoff,
+    submitted_at: row.submitted_at || "",
+    submitted_by: row.submitted_by || "",
+    total_volume: computeTotalVolume(row),
+    in_hub_transported: row.in_hub_transported ?? null,
+    in_hub_received: row.in_hub_received ?? null,
+    fleet_delivering: row.fleet_delivering ?? null,
+    fleet_delivered: row.fleet_delivered ?? null,
+    fleet_oh_volume: row.fleet_oh_volume ?? null,
+    backlog_total: row.backlog_total ?? null,
+    total_expedite: row.total_expedite ?? null,
   };
 }
 
@@ -282,6 +359,93 @@ export function rowToClosingData(row: string[]): ClosingData {
     parcel_sweeper_total:       n(row[19]),
     parcel_sweeper_scanned_pct: n(row[20]),
     manual_fields:              (row[21] || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  };
+}
+
+// ── Sheet DATA_CUTOFF (khusus Cutoff 1 & Cutoff 2) ───────────
+export const DATA_CUTOFF_SHEET = "DATA_CUTOFF";
+
+export const DATA_CUTOFF_HEADER = [
+  "tanggal",
+  "cutoff",
+  "nama_hub",
+  "in_hub_transported",
+  "in_hub_received",
+  "in_hub_assigning",
+  "in_hub_assigned",
+  "fleet_delivering",
+  "fleet_delivered",
+  "fleet_oh_volume",
+  "fleet_oh_total",
+  "backlog_total",
+  "total_expedite",
+  "submitted_at",
+  "submitted_by",
+  "manual_fields",
+];
+
+export function cutoffDataToRow(
+  data: ClosingData,
+  cutoff: "C1" | "C2",
+  submittedAt: string,
+  submittedBy: string
+): (string | number | null)[] {
+  const allowedManualSet = new Set<string>(CUTOFF_10_KEYS as string[]);
+  const filteredManual = (data.manual_fields || []).filter((f) =>
+    allowedManualSet.has(f)
+  );
+  return [
+    normalizeToYMD(data.tanggal),     // [0]
+    cutoff,                           // [1]
+    data.nama_hub,                    // [2]
+    data.in_hub_transported ?? "",    // [3]
+    data.in_hub_received    ?? "",    // [4]
+    data.in_hub_assigning   ?? "",    // [5]
+    data.in_hub_assigned    ?? "",    // [6]
+    data.fleet_delivering   ?? "",    // [7]
+    data.fleet_delivered    ?? "",    // [8]
+    data.fleet_oh_volume    ?? "",    // [9]
+    data.fleet_oh_total     ?? "",    // [10]
+    data.backlog_total      ?? "",    // [11]
+    data.total_expedite     ?? "",    // [12]
+    submittedAt,                      // [13]
+    submittedBy,                      // [14]
+    filteredManual.join(","),         // [15]
+  ];
+}
+
+export function rowToCutoffClosingData(
+  row: string[]
+): ClosingData & { cutoff_slot: CutoffSlot } {
+  const n = parseSheetNumber;
+  const slot = parseCutoffSlot(row[1], "C1");
+  return {
+    tanggal:                    normalizeToYMD(row[0] || ""),
+    cutoff_slot:                slot,
+    nama_hub:                   row[2] || "",
+    in_hub_transported:         n(row[3]),
+    in_hub_received:            n(row[4]),
+    in_hub_assigning:           n(row[5]),
+    in_hub_assigned:            n(row[6]),
+    fleet_delivering:           n(row[7]),
+    fleet_delivered:            n(row[8]),
+    fleet_oh_volume:            n(row[9]),
+    fleet_oh_total:             n(row[10]),
+    dedicated_actual_2wh:       null,
+    kurir_plus_actual_2wh:      null,
+    dedicated_actual_4wh:       null,
+    mitra_actual_2wh:           null,
+    mitra_actual_4wh:           null,
+    backlog_total:              n(row[11]),
+    total_expedite:             n(row[12]),
+    submitted_at:               row[13] || "",
+    submitted_by:               row[14] || "",
+    parcel_sweeper_total:       null,
+    parcel_sweeper_scanned_pct: null,
+    manual_fields:              (row[15] || "")
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),

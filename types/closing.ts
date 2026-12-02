@@ -3,10 +3,28 @@
 // Index kolom WAJIB sama dengan header DATA_CLOSING di Sheets
 // ============================================================
 
+export type CutoffSlot = "C1" | "C2" | "C3";
+
+export interface CutoffSnapshotSummary {
+  cutoff: CutoffSlot;
+  submitted_at: string;
+  submitted_by?: string;
+  total_volume: number | null;
+  in_hub_transported: number | null;
+  in_hub_received: number | null;
+  fleet_delivering: number | null;
+  fleet_delivered: number | null;
+  fleet_oh_volume: number | null;
+  backlog_total: number | null;
+  total_expedite: number | null;
+}
+
 export interface ClosingData {
   // [0] [1]
   tanggal: string;       // YYYY-MM-DD — otomatis dari tanggal submit
   nama_hub: string;      // otomatis dari email user (USER_MAPPING)
+  cutoff_slot?: CutoffSlot;
+  cutoff_snapshots?: Partial<Record<CutoffSlot, CutoffSnapshotSummary>>;
 
   // [2]–[5] In Hub Status (kolom Volume) — dari Operation Progress
   in_hub_transported: number | null;

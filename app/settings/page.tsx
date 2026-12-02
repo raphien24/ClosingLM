@@ -8,6 +8,7 @@ import toast from "react-hot-toast";
 import {
   AlertTriangle,
   BellRing,
+  Building2,
   CheckCircle,
   Clock,
   Copy,
@@ -20,6 +21,7 @@ import {
   ShieldAlert,
   TrendingUp,
 } from "lucide-react";
+import { CutoffSlot } from "@/types/closing";
 
 export default function SettingsPage() {
   const { isLoading: authLoading, isOwnerAdmin } = useAuth();
@@ -34,6 +36,7 @@ export default function SettingsPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [testingTarget, setTestingTarget] = useState<"closing" | "std" | null>(null);
   const [runningCron, setRunningCron] = useState<string | null>(null);
+  const [sokoCutoff, setSokoCutoff] = useState<CutoffSlot>("C1");
   const [cronPreview, setCronPreview] = useState<{
     title: string;
     text: string;
@@ -45,17 +48,55 @@ export default function SettingsPage() {
   } | null>(null);
 
   const gasScheduleSnippet = `// Jalankan fungsi setupSeatalkScheduleTriggers() sekali di Google Apps Script
-// agar jadwal berjalan tepat pada 23:19, 23:20, 00:05, & 09:00 WIB (zona Asia/Jakarta).
+// agar jadwal berjalan pada 08:05 (C1), 12:30 (C2), 23:19 (C3), 23:20, 00:05, & 09:00 WIB (zona Asia/Jakarta).
+// Catatan: POST /api/closing/auto-upload juga otomatis mengisi DATA_CUTOFF & auto-confirm di 08:05 / 12:30 WIB
+// apabila script SPX Soko Hub dipanggil pada jam tersebut.
 const CLOSING_LM_URL = "https://closing-lm.vercel.app";
 const CLOSING_LM_API_KEY = "spx-soko-jtt08-secure-2026";
 
+function runSeaTalkAutoConfirmSoko0805() {
+  const res = UrlFetchApp.fetch(CLOSING_LM_URL + "/api/cron/auto-confirm-soko?cutoff=C1", {
+    method: "POST",
+    headers: { "x-api-key": CLOSING_LM_API_KEY },
+    muteHttpExceptions: true,
+  });
+  Logger.log("Auto Confirm Soko C1 08:05 (" + res.getResponseCode() + "): " + res.getContentText());
+}
+
+function runSeaTalkAutoConfirmSoko1230() {
+  const res = UrlFetchApp.fetch(CLOSING_LM_URL + "/api/cron/auto-confirm-soko?cutoff=C2", {
+    method: "POST",
+    headers: { "x-api-key": CLOSING_LM_API_KEY },
+    muteHttpExceptions: true,
+  });
+  Logger.log("Auto Confirm Soko C2 12:30 (" + res.getResponseCode() + "): " + res.getContentText());
+}
+
 function runSeaTalkAutoConfirmSoko2319() {
-  const res = UrlFetchApp.fetch(CLOSING_LM_URL + "/api/cron/auto-confirm-soko", {
+  const res = UrlFetchApp.fetch(CLOSING_LM_URL + "/api/cron/auto-confirm-soko?cutoff=C3", {
     method: "POST",
     headers: { "x-api-key": CLOSING_LM_API_KEY },
     muteHttpExceptions: true,
   });
   Logger.log("Auto Confirm Soko 23:19 (" + res.getResponseCode() + "): " + res.getContentText());
+}
+
+function runSeaTalkCutoffSummary1005() {
+  const res = UrlFetchApp.fetch(CLOSING_LM_URL + "/api/cron/cutoff-summary?cutoff=C1", {
+    method: "POST",
+    headers: { "x-api-key": CLOSING_LM_API_KEY },
+    muteHttpExceptions: true,
+  });
+  Logger.log("Summary Cutoff 1 10:05 (" + res.getResponseCode() + "): " + res.getContentText());
+}
+
+function runSeaTalkCutoffSummary1405() {
+  const res = UrlFetchApp.fetch(CLOSING_LM_URL + "/api/cron/cutoff-summary?cutoff=C2", {
+    method: "POST",
+    headers: { "x-api-key": CLOSING_LM_API_KEY },
+    muteHttpExceptions: true,
+  });
+  Logger.log("Summary Cutoff 2 14:05 (" + res.getResponseCode() + "): " + res.getContentText());
 }
 
 function runSeaTalkReminder2320() {
@@ -89,7 +130,11 @@ function setupSeatalkScheduleTriggers() {
   ScriptApp.getProjectTriggers().forEach((t) => {
     const fn = t.getHandlerFunction();
     if (
+      fn === "runSeaTalkAutoConfirmSoko0805" ||
+      fn === "runSeaTalkAutoConfirmSoko1230" ||
       fn === "runSeaTalkAutoConfirmSoko2319" ||
+      fn === "runSeaTalkCutoffSummary1005" ||
+      fn === "runSeaTalkCutoffSummary1405" ||
       fn === "runSeaTalkReminder2320" ||
       fn === "runSeaTalkSummary0005" ||
       fn === "runSeaTalkStd0900"
@@ -97,6 +142,14 @@ function setupSeatalkScheduleTriggers() {
       ScriptApp.deleteTrigger(t);
     }
   });
+  ScriptApp.newTrigger("runSeaTalkAutoConfirmSoko0805")
+    .timeBased().atHour(8).nearMinute(5).everyDays(1).inTimezone("Asia/Jakarta").create();
+  ScriptApp.newTrigger("runSeaTalkAutoConfirmSoko1230")
+    .timeBased().atHour(12).nearMinute(30).everyDays(1).inTimezone("Asia/Jakarta").create();
+  ScriptApp.newTrigger("runSeaTalkCutoffSummary1005")
+    .timeBased().atHour(10).nearMinute(5).everyDays(1).inTimezone("Asia/Jakarta").create();
+  ScriptApp.newTrigger("runSeaTalkCutoffSummary1405")
+    .timeBased().atHour(14).nearMinute(5).everyDays(1).inTimezone("Asia/Jakarta").create();
   ScriptApp.newTrigger("runSeaTalkAutoConfirmSoko2319")
     .timeBased().atHour(23).nearMinute(19).everyDays(1).inTimezone("Asia/Jakarta").create();
   ScriptApp.newTrigger("runSeaTalkReminder2320")
@@ -105,23 +158,43 @@ function setupSeatalkScheduleTriggers() {
     .timeBased().atHour(0).nearMinute(5).everyDays(1).inTimezone("Asia/Jakarta").create();
   ScriptApp.newTrigger("runSeaTalkStd0900")
     .timeBased().atHour(9).nearMinute(0).everyDays(1).inTimezone("Asia/Jakarta").create();
-  Logger.log("Trigger SeaTalk 23:19, 23:20, 00:05 & 09:00 WIB berhasil dibuat!");
+  Logger.log("Trigger SeaTalk 08:05, 12:30, 23:19, 23:20, 00:05 & 09:00 WIB berhasil dibuat!");
 }`;
 
   const handleRunCronJob = async (
-    endpoint: "reminder-closing" | "daily-summary" | "std-report",
+    endpoint:
+      | "auto-confirm-soko"
+      | "cutoff-summary"
+      | "reminder-closing"
+      | "daily-summary"
+      | "std-report",
     dryRun: boolean
   ) => {
     const key = `${endpoint}-${dryRun ? "preview" : "send"}`;
     setRunningCron(key);
     try {
-      const qs = dryRun ? "?dryRun=1" : "?force=1";
+      const qs =
+        (dryRun ? "?dryRun=1" : "?force=1") +
+        (endpoint === "auto-confirm-soko" ? `&cutoff=${sokoCutoff}` : "") +
+        (endpoint === "cutoff-summary"
+          ? `&cutoff=${sokoCutoff === "C2" ? "C2" : "C1"}`
+          : "");
       const res = await fetch(`/api/cron/${endpoint}${qs}`, { method: "POST" });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Gagal menjalankan jadwal");
       if (json.preview) {
+        const sokoSlotText =
+          sokoCutoff === "C1"
+            ? "Cutoff 1 (08:05 WIB)"
+            : sokoCutoff === "C2"
+            ? "Cutoff 2 (12:30 WIB)"
+            : "Closing (23:19 WIB)";
         const previewTitle =
-          endpoint === "reminder-closing"
+          endpoint === "auto-confirm-soko"
+            ? `Preview Auto Confirm Soko — ${sokoSlotText} (${json.targetDate})`
+            : endpoint === "cutoff-summary"
+            ? `Preview Summary ${sokoCutoff === "C2" ? "Cutoff 2 (14:05)" : "Cutoff 1 (10:05)"} (${json.targetDate})`
+            : endpoint === "reminder-closing"
             ? `Preview Reminder 23:20 WIB (${json.targetDate})`
             : endpoint === "daily-summary"
             ? `Preview Daily Summary 00:05 WIB (${json.targetDate})`
@@ -132,9 +205,22 @@ function setupSeatalkScheduleTriggers() {
           imageDataUrl: json.previewImageDataUrl,
         });
       }
+      if (json.blocked) {
+        const reason = Array.isArray(json.issues) && json.issues.length > 0
+          ? json.issues.join(" ")
+          : "Data Soko Hub belum lengkap.";
+        if (dryRun) {
+          toast.error(`Preview dimuat (belum siap kirim): ${reason}`, { duration: 5000 });
+        } else {
+          toast.error(`Pengiriman diblokir: ${reason}`, { duration: 5000 });
+        }
+        return;
+      }
       toast.success(
         dryRun
           ? "Preview berhasil dimuat."
+          : endpoint === "auto-confirm-soko"
+          ? `Confirm Soko Hub (${sokoCutoff}) berhasil dikirim ke SeaTalk!`
           : endpoint === "daily-summary" || endpoint === "std-report"
           ? "Gambar report & caption berhasil dikirim ke SeaTalk!"
           : `Pesan berhasil dikirim ke SeaTalk (${json.mentionedCount || 0} PIC tercantum)!`
@@ -340,7 +426,7 @@ function setupSeatalkScheduleTriggers() {
                   />
                 </div>
                 <p className="text-xs text-gray-500">
-                  Digunakan untuk tombol <strong>Confirm Closing &amp; Send Seatalk</strong>, Auto Confirm Soko <strong>23:19 WIB</strong>, Reminder <strong>23:20 WIB</strong>, dan Daily Summary <strong>00:05 WIB</strong>.
+                  Digunakan untuk tombol <strong>Confirm &amp; Send Seatalk</strong>, Auto Confirm Soko <strong>08:05</strong>, <strong>12:30</strong> &amp; <strong>23:19 WIB</strong>, Reminder <strong>23:20 WIB</strong>, dan Daily Summary <strong>00:05 WIB</strong>.
                 </p>
                 {updatedAt && (
                   <p className="text-[11px] text-gray-400">
@@ -437,7 +523,117 @@ function setupSeatalkScheduleTriggers() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Card Auto Confirm Soko Hub (08:05 C1, 12:30 C2, 23:19 C3 WIB) */}
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/35 bg-emerald-50/80 dark:bg-emerald-950/35 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-900 dark:text-emerald-200">
+                    <Building2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+                    Auto Confirm Soko
+                  </span>
+                  <Badge variant="green" className="whitespace-nowrap flex-shrink-0">
+                    {sokoCutoff === "C1"
+                      ? "08:05 WIB"
+                      : sokoCutoff === "C2"
+                      ? "12:30 WIB"
+                      : "23:19 WIB"}
+                  </Badge>
+                </div>
+                <p className="text-xs text-gray-600 dark:text-slate-300 leading-relaxed">
+                  Mengisi otomatis &amp; mengonfirmasi report Soko Hub ke SeaTalk pada Cutoff 1 (08:05), Cutoff 2 (12:30), dan Closing (23:19).
+                </p>
+                <div className="inline-flex rounded-lg border border-emerald-200 dark:border-emerald-500/40 bg-white/80 dark:bg-slate-900/60 p-0.5 gap-0.5">
+                  {(
+                    [
+                      { id: "C1", label: "Cutoff 1 · 08:05" },
+                      { id: "C2", label: "Cutoff 2 · 12:30" },
+                      { id: "C3", label: "Closing · 23:19" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSokoCutoff(opt.id)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                        sokoCutoff === opt.id
+                          ? "bg-emerald-600 text-white shadow-2xs"
+                          : "text-gray-600 dark:text-slate-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="dark:border-slate-600 dark:hover:bg-slate-700"
+                  loading={runningCron === "auto-confirm-soko-preview"}
+                  disabled={!!runningCron}
+                  onClick={() => handleRunCronJob("auto-confirm-soko", true)}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  Preview
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  loading={runningCron === "auto-confirm-soko-send"}
+                  disabled={!!runningCron || !webhookUrl.trim()}
+                  onClick={() => handleRunCronJob("auto-confirm-soko", false)}
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Kirim Sekarang
+                </Button>
+              </div>
+            </div>
+
+            {/* Card Summary Cutoff 1 & 2 (10:05 & 14:05 WIB) */}
+            <div className="rounded-xl border border-violet-200 dark:border-violet-500/35 bg-violet-50/80 dark:bg-violet-950/35 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-sm font-bold text-violet-900 dark:text-violet-200">
+                    <FileBarChart2 className="h-4 w-4 text-violet-600 dark:text-violet-400 flex-shrink-0" />
+                    Summary Cutoff
+                  </span>
+                  <Badge variant="blue" className="whitespace-nowrap flex-shrink-0">
+                    10:05 &amp; 14:05 WIB
+                  </Badge>
+                </div>
+                <p className="text-xs text-gray-600 dark:text-slate-300 leading-relaxed">
+                  Setelah Cutoff 1 (10:00) dan Cutoff 2 (14:00) berakhir, kirim gambar + rekap seluruh Hub (belum submit, delivering, on-hold, backlog). Slot mengikuti pilihan Auto Confirm Soko (Cutoff 2 untuk 14:05, selain itu Cutoff 1).
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="dark:border-slate-600 dark:hover:bg-slate-700"
+                  loading={runningCron === "cutoff-summary-preview"}
+                  disabled={!!runningCron}
+                  onClick={() => handleRunCronJob("cutoff-summary", true)}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  Preview
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  loading={runningCron === "cutoff-summary-send"}
+                  disabled={!!runningCron || !webhookUrl.trim()}
+                  onClick={() => handleRunCronJob("cutoff-summary", false)}
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Kirim Sekarang
+                </Button>
+              </div>
+            </div>
+
             {/* Card 23:20 WIB Reminder */}
             <div className="rounded-xl border border-amber-200 dark:border-amber-500/35 bg-amber-50/80 dark:bg-amber-950/35 p-4 flex flex-col justify-between gap-3">
               <div className="space-y-2">
@@ -592,7 +788,7 @@ function setupSeatalkScheduleTriggers() {
           <div className="pt-3 border-t border-gray-100 dark:border-slate-700/70 space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <p className="text-xs font-semibold text-gray-700 dark:text-slate-200">
-                Opsional — Script Trigger Google Apps Script (23:19, 23:20, 00:05 &amp; 09:00 WIB)
+                Opsional — Script Trigger Google Apps Script (08:05, 12:30, 10:05, 14:05, 23:19, 23:20, 00:05 &amp; 09:00 WIB)
               </p>
               <Button
                 type="button"
