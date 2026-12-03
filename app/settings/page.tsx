@@ -48,29 +48,12 @@ export default function SettingsPage() {
   } | null>(null);
 
   const gasScheduleSnippet = `// Jalankan fungsi setupSeatalkScheduleTriggers() sekali di Google Apps Script
-// agar jadwal berjalan pada 08:05 (C1), 12:30 (C2), 23:19 (C3), 23:20, 00:05, & 09:00 WIB (zona Asia/Jakarta).
-// Catatan: POST /api/closing/auto-upload juga otomatis mengisi DATA_CUTOFF & auto-confirm di 08:05 / 12:30 WIB
-// apabila script SPX Soko Hub dipanggil pada jam tersebut.
+// agar jadwal berjalan pada 10:05 (Summary C1), 14:05 (Summary C2), 23:19 (cadangan Confirm C3),
+// 23:20 (Reminder), 00:05 (Daily Summary), & 09:00 WIB (Monitor STD) (zona Asia/Jakarta).
+// Catatan: Auto Confirm Soko Hub C1, C2, & C3 dijalankan OTOMATIS tepat setelah script autofill
+// (/api/closing/auto-upload) selesai mengisi data pada masing-masing window cutoff.
 const CLOSING_LM_URL = "https://closing-lm.vercel.app";
 const CLOSING_LM_API_KEY = "spx-soko-jtt08-secure-2026";
-
-function runSeaTalkAutoConfirmSoko0805() {
-  const res = UrlFetchApp.fetch(CLOSING_LM_URL + "/api/cron/auto-confirm-soko?cutoff=C1", {
-    method: "POST",
-    headers: { "x-api-key": CLOSING_LM_API_KEY },
-    muteHttpExceptions: true,
-  });
-  Logger.log("Auto Confirm Soko C1 08:05 (" + res.getResponseCode() + "): " + res.getContentText());
-}
-
-function runSeaTalkAutoConfirmSoko1230() {
-  const res = UrlFetchApp.fetch(CLOSING_LM_URL + "/api/cron/auto-confirm-soko?cutoff=C2", {
-    method: "POST",
-    headers: { "x-api-key": CLOSING_LM_API_KEY },
-    muteHttpExceptions: true,
-  });
-  Logger.log("Auto Confirm Soko C2 12:30 (" + res.getResponseCode() + "): " + res.getContentText());
-}
 
 function runSeaTalkAutoConfirmSoko2319() {
   const res = UrlFetchApp.fetch(CLOSING_LM_URL + "/api/cron/auto-confirm-soko?cutoff=C3", {
@@ -142,10 +125,6 @@ function setupSeatalkScheduleTriggers() {
       ScriptApp.deleteTrigger(t);
     }
   });
-  ScriptApp.newTrigger("runSeaTalkAutoConfirmSoko0805")
-    .timeBased().atHour(8).nearMinute(5).everyDays(1).inTimezone("Asia/Jakarta").create();
-  ScriptApp.newTrigger("runSeaTalkAutoConfirmSoko1230")
-    .timeBased().atHour(12).nearMinute(30).everyDays(1).inTimezone("Asia/Jakarta").create();
   ScriptApp.newTrigger("runSeaTalkCutoffSummary1005")
     .timeBased().atHour(10).nearMinute(5).everyDays(1).inTimezone("Asia/Jakarta").create();
   ScriptApp.newTrigger("runSeaTalkCutoffSummary1405")
@@ -158,7 +137,7 @@ function setupSeatalkScheduleTriggers() {
     .timeBased().atHour(0).nearMinute(5).everyDays(1).inTimezone("Asia/Jakarta").create();
   ScriptApp.newTrigger("runSeaTalkStd0900")
     .timeBased().atHour(9).nearMinute(0).everyDays(1).inTimezone("Asia/Jakarta").create();
-  Logger.log("Trigger SeaTalk 08:05, 12:30, 23:19, 23:20, 00:05 & 09:00 WIB berhasil dibuat!");
+  Logger.log("Trigger SeaTalk 10:05, 14:05, 23:19, 23:20, 00:05 & 09:00 WIB berhasil dibuat!");
 }`;
 
   const handleRunCronJob = async (
@@ -185,9 +164,9 @@ function setupSeatalkScheduleTriggers() {
       if (json.preview) {
         const sokoSlotText =
           sokoCutoff === "C1"
-            ? "Cutoff 1 (08:05 WIB)"
+            ? "Cutoff 1 (08:00–10:00 WIB)"
             : sokoCutoff === "C2"
-            ? "Cutoff 2 (12:30 WIB)"
+            ? "Cutoff 2 (12:00–14:00 WIB)"
             : "Closing (23:19 WIB)";
         const previewTitle =
           endpoint === "auto-confirm-soko"
@@ -426,7 +405,7 @@ function setupSeatalkScheduleTriggers() {
                   />
                 </div>
                 <p className="text-xs text-gray-500">
-                  Digunakan untuk tombol <strong>Confirm &amp; Send Seatalk</strong>, Auto Confirm Soko <strong>08:05</strong>, <strong>12:30</strong> &amp; <strong>23:19 WIB</strong>, Reminder <strong>23:20 WIB</strong>, dan Daily Summary <strong>00:05 WIB</strong>.
+                  Digunakan untuk tombol <strong>Confirm &amp; Send Seatalk</strong>, Auto Confirm Soko (setelah autofill C1, C2 &amp; Closing selesai), Reminder <strong>23:20 WIB</strong>, dan Daily Summary <strong>00:05 WIB</strong>.
                 </p>
                 {updatedAt && (
                   <p className="text-[11px] text-gray-400">
@@ -534,21 +513,21 @@ function setupSeatalkScheduleTriggers() {
                   </span>
                   <Badge variant="green" className="whitespace-nowrap flex-shrink-0">
                     {sokoCutoff === "C1"
-                      ? "08:05 WIB"
+                      ? "Setelah Autofill C1"
                       : sokoCutoff === "C2"
-                      ? "12:30 WIB"
-                      : "23:19 WIB"}
+                      ? "Setelah Autofill C2"
+                      : "Setelah Autofill / 23:19"}
                   </Badge>
                 </div>
                 <p className="text-xs text-gray-600 dark:text-slate-300 leading-relaxed">
-                  Mengisi otomatis &amp; mengonfirmasi report Soko Hub ke SeaTalk pada Cutoff 1 (08:05), Cutoff 2 (12:30), dan Closing (23:19).
+                  Auto Confirm Soko Hub ke SeaTalk dijalankan otomatis tepat setelah autofill Soko selesai pada Cutoff 1 (08:00–10:00), Cutoff 2 (12:00–14:00), dan Closing (22:50–23:58 / cadangan 23:19 WIB).
                 </p>
                 <div className="inline-flex rounded-lg border border-emerald-200 dark:border-emerald-500/40 bg-white/80 dark:bg-slate-900/60 p-0.5 gap-0.5">
                   {(
                     [
-                      { id: "C1", label: "Cutoff 1 · 08:05" },
-                      { id: "C2", label: "Cutoff 2 · 12:30" },
-                      { id: "C3", label: "Closing · 23:19" },
+                      { id: "C1", label: "Cutoff 1 · 08:00–10:00" },
+                      { id: "C2", label: "Cutoff 2 · 12:00–14:00" },
+                      { id: "C3", label: "Closing · ≥22:50" },
                     ] as const
                   ).map((opt) => (
                     <button
@@ -788,7 +767,7 @@ function setupSeatalkScheduleTriggers() {
           <div className="pt-3 border-t border-gray-100 dark:border-slate-700/70 space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <p className="text-xs font-semibold text-gray-700 dark:text-slate-200">
-                Opsional — Script Trigger Google Apps Script (08:05, 12:30, 10:05, 14:05, 23:19, 23:20, 00:05 &amp; 09:00 WIB)
+                Opsional — Script Trigger Google Apps Script (10:05, 14:05, 23:19, 23:20, 00:05 &amp; 09:00 WIB)
               </p>
               <Button
                 type="button"

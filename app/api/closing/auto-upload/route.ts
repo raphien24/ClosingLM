@@ -44,6 +44,25 @@ function parseOptionalBoolean(
   return undefined;
 }
 
+async function triggerSokoAutoConfirm(
+  cutoff: CutoffSlot,
+  forceConfirm: boolean
+): Promise<Record<string, unknown>> {
+  try {
+    return await runAutoConfirmSokoJob({
+      cutoff,
+      force: forceConfirm,
+    });
+  } catch (confirmErr) {
+    return {
+      error:
+        confirmErr instanceof Error
+          ? confirmErr.message
+          : "Gagal menjalankan auto-confirm SeaTalk",
+    };
+  }
+}
+
 function getHeadCount(
   list: Array<Record<string, any>> | null | undefined,
   contractType: string,
@@ -239,26 +258,17 @@ export async function POST(req: NextRequest) {
       const readyBySchedule =
         targetDate === todayYmd &&
         ((explicitCutoff === "C1" &&
-          elapsedSec >= 8 * 3600 + 5 * 60 &&
+          elapsedSec >= 8 * 3600 &&
           elapsedSec <= 10 * 3600) ||
           (explicitCutoff === "C2" &&
-            elapsedSec >= 12 * 3600 + 30 * 60 &&
+            elapsedSec >= 12 * 3600 &&
             elapsedSec <= 14 * 3600));
 
       if (isSokoHub && autoConfirmPref !== false && (autoConfirmPref === true || readyBySchedule)) {
-        try {
-          autoConfirmResult = await runAutoConfirmSokoJob({
-            cutoff: explicitCutoff,
-            force: autoConfirmPref === true && force,
-          });
-        } catch (confirmErr) {
-          autoConfirmResult = {
-            error:
-              confirmErr instanceof Error
-                ? confirmErr.message
-                : "Gagal menjalankan auto-confirm SeaTalk",
-          };
-        }
+        autoConfirmResult = await triggerSokoAutoConfirm(
+          explicitCutoff,
+          autoConfirmPref === true && force
+        );
       }
 
       return NextResponse.json({
@@ -327,14 +337,11 @@ export async function POST(req: NextRequest) {
 
     if (explicitCutoff === null && targetDate === todayYmd) {
       let intradaySlot: "C1" | "C2" | null = null;
-      let readyToConfirm = false;
 
       if (elapsedSec >= 8 * 3600 && elapsedSec <= 10 * 3600) {
         intradaySlot = "C1";
-        readyToConfirm = elapsedSec >= 8 * 3600 + 5 * 60;
       } else if (elapsedSec >= 12 * 3600 && elapsedSec <= 14 * 3600) {
         intradaySlot = "C2";
-        readyToConfirm = elapsedSec >= 12 * 3600 + 30 * 60;
       }
 
       if (intradaySlot) {
@@ -354,22 +361,24 @@ export async function POST(req: NextRequest) {
             submittedAt: savedCutoff.submittedAt,
           };
 
-          if (isSokoHub && autoConfirmPref !== false && (autoConfirmPref === true || readyToConfirm)) {
-            try {
-              autoConfirmResult = await runAutoConfirmSokoJob({
-                cutoff: intradaySlot,
-                force: autoConfirmPref === true && force,
-              });
-            } catch (confirmErr) {
-              autoConfirmResult = {
-                error:
-                  confirmErr instanceof Error
-                    ? confirmErr.message
-                    : "Gagal menjalankan auto-confirm SeaTalk",
-              };
-            }
+          if (isSokoHub && autoConfirmPref !== false) {
+            autoConfirmResult = await triggerSokoAutoConfirm(
+              intradaySlot,
+              autoConfirmPref === true && force
+            );
           }
         }
+      } else if (
+        isSokoHub &&
+        autoConfirmPref !== false &&
+        (autoConfirmPref === true ||
+          (elapsedSec >= 22 * 3600 + 50 * 60 && elapsedSec <= 23 * 3600 + 58 * 60))
+      ) {
+        // Setelah autofill Closing malam (22:50–23:58 WIB) selesai, langsung jalankan auto-confirm C3
+        autoConfirmResult = await triggerSokoAutoConfirm(
+          "C3",
+          autoConfirmPref === true && force
+        );
       }
     }
 

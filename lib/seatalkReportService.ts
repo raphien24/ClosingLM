@@ -1059,20 +1059,20 @@ const SOKO_CONFIRM_SCHEDULE: Record<
   { jobLabel: string; start: string; end: string; updatedBy: string }
 > = {
   C1: {
-    jobLabel: "Auto Confirm Soko Cutoff 1 (08:05)",
-    start: "08:05",
+    jobLabel: "Auto Confirm Soko Cutoff 1",
+    start: "08:00",
     end: "10:00",
-    updatedBy: "cron-soko-confirm-0805",
+    updatedBy: "cron-soko-confirm-c1",
   },
   C2: {
-    jobLabel: "Auto Confirm Soko Cutoff 2 (12:30)",
-    start: "12:30",
+    jobLabel: "Auto Confirm Soko Cutoff 2",
+    start: "12:00",
     end: "14:00",
-    updatedBy: "cron-soko-confirm-1230",
+    updatedBy: "cron-soko-confirm-c2",
   },
   C3: {
-    jobLabel: "Auto Confirm Soko Closing (23:19)",
-    start: "23:00",
+    jobLabel: "Auto Confirm Soko Closing",
+    start: "22:50",
     end: "23:58",
     updatedBy: "cron-soko-confirm-2319",
   },

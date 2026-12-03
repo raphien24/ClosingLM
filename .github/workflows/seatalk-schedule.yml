@@ -15,7 +15,8 @@ on:
           - auto-confirm-soko-c2
           - auto-confirm-soko
           - cutoff-summary-c1
-          - cutoff-summary-c2          - reminder-closing
+          - cutoff-summary-c2
+          - reminder-closing
           - daily-summary
           - std-report
           - all
