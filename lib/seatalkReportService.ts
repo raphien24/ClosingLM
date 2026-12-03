@@ -957,8 +957,6 @@ export async function runCutoffSummaryJob(options?: {
 
   hubRows.sort((a, b) => a.hub.localeCompare(b.hub, "id"));
   missing.sort((a, b) => a.hub.localeCompare(b.hub, "id"));
-  delivering.sort((a, b) => b.count - a.count);
-  onhold.sort((a, b) => b.vol - a.vol);
 
   const backlogPctAll =
     totalVolumeAll > 0 ? ((totalBacklogAll / totalVolumeAll) * 100).toFixed(1) : "0.0";
@@ -973,21 +971,6 @@ export async function runCutoffSummaryJob(options?: {
     ...(missing.length > 0
       ? missing.map((h, i) => `${i + 1}. ${h.hub}${h.picText}`)
       : ["- Semua Hub sudah submit -"]),
-    "",
-    `⚠️ REPORT BELUM LENGKAP (${incomplete.length} Hub):`,
-    ...(incomplete.length > 0
-      ? incomplete.map((h, i) => `${i + 1}. ${h.hub}${h.picText} (${h.count} kolom)`)
-      : ["- Semua report lengkap -"]),
-    "",
-    `🚚 MASIH ADA DELIVERING (${delivering.length} Hub):`,
-    ...(delivering.length > 0
-      ? delivering.map((h, i) => `${i + 1}. ${h.hub}: ${formatNumber(h.count)} pkt`)
-      : ["- Tidak ada -"]),
-    "",
-    `⏸️ ON-HOLD (${onhold.length} Hub):`,
-    ...(onhold.length > 0
-      ? onhold.map((h, i) => `${i + 1}. ${h.hub}: ${formatNumber(h.vol)} pkt`)
-      : ["- Tidak ada -"]),
   ].join("\n");
 
   const image = await generateDailySummaryImageBase64({

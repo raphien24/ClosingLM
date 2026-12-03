@@ -584,7 +584,7 @@ function setupSeatalkScheduleTriggers() {
                   </Badge>
                 </div>
                 <p className="text-xs text-gray-600 dark:text-slate-300 leading-relaxed">
-                  Setelah Cutoff 1 (10:00) dan Cutoff 2 (14:00) berakhir, kirim gambar + rekap seluruh Hub (belum submit, delivering, on-hold, backlog). Slot mengikuti pilihan Auto Confirm Soko (Cutoff 2 untuk 14:05, selain itu Cutoff 1).
+                  Setelah Cutoff 1 (10:00) dan Cutoff 2 (14:00) berakhir, kirim gambar + rekap seluruh Hub (total agregat &amp; daftar Hub belum submit). Slot mengikuti pilihan Auto Confirm Soko (Cutoff 2 untuk 14:05, selain itu Cutoff 1).
                 </p>
               </div>
               <div className="flex flex-wrap gap-2 pt-1">
