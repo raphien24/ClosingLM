@@ -20,7 +20,7 @@ import {
   getDefaultInputCutoff,
   parseCutoffSlot,
 } from "@/lib/cutoffUtils";
-import { parseOcrText, detectParcelSweeperDates, extractBacklogSparse, extractExpediteSparse, isParcelSweeperPage } from "@/lib/ocrParser";
+import { parseOcrText, detectParcelSweeperDates, extractBacklogSparse, extractExpediteSparse, isParcelSweeperPage, extractDonutSectionForPcts, isValidDonutForPcts } from "@/lib/ocrParser";
 import { mergeOcrBatches } from "@/lib/ocrMerger";
 import { runOcrLocally, OcrCancelledError } from "@/lib/ocrClient";
 import { ClosingData, AnomalyField, CutoffSlot } from "@/types/closing";
@@ -710,10 +710,20 @@ function UnifiedInputContent() {
               }
             }
             // Crop donut mengisolasi angka tengah ring (ring atas = Backlog, ring bawah = To Expedite) sehingga bebas noise Linehaul Trip / Aging To Buyer
+            const combinedDonutMain = `${texts[idx] || ""}\n${altTexts[idx] || ""}`;
             for (const dk of ["backlog_total", "total_expedite"] as const) {
               const curVal = parsed.row[dk];
               const cropVal = cropParsed.row[dk];
               if (cropVal == null) continue;
+              const donutSection = extractDonutSectionForPcts(
+                combinedDonutMain,
+                dk === "total_expedite" ? "To Expedite" : "Backlog"
+              );
+              if (!isValidDonutForPcts(cropVal, donutSection)) continue;
+              // Jangan timpa angka >= 10 yang valid dengan angka < 10 hasil crop terpotong (mis. "57" -> "7")
+              if (curVal != null && curVal >= 10 && cropVal < 10 && isValidDonutForPcts(curVal, donutSection)) {
+                continue;
+              }
               const isAuthoritativeRing =
                 (dk === "total_expedite" && cropText.startsWith("To Expedite [RING]\n")) ||
                 (dk === "backlog_total" && cropText.startsWith("Backlog [RING]\n") && !agreedMainKeys.has("backlog_total"));

@@ -5,7 +5,7 @@
  * - Screenshot TIDAK dikirim ke server; hanya hasil teks yang dipakai lalu disimpan.
  */
 import type { Worker } from "tesseract.js";
-import { isParcelSweeperPage } from "./ocrParser";
+import { extractDonutSectionForPcts, isParcelSweeperPage, isValidDonutForPcts, parseNumber } from "./ocrParser";
 
 const TESSERACT_CDN =
   "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.0/dist/tesseract.min.js";
@@ -361,7 +361,7 @@ async function extractDonutHoleImages(
   const xMax = Math.min(w, Math.round(w * (isFull ? Math.max(0.48, contentLeftFrac + 0.38) : 0.72)));
   const renderHole = (bounds: DonutHoleBounds): string | null => {
     const size = Math.min(bounds.rx1 - bounds.rx0, bounds.ry1 - bounds.ry0);
-    const half = Math.max(8, size * 0.22);
+    const half = Math.max(8, size * 0.24);
     const sx = Math.max(0, Math.round(bounds.cx - half));
     const sy = Math.max(0, Math.round(bounds.cy - half));
     const sw = Math.min(w - sx, Math.round(half * 2));
@@ -977,16 +977,31 @@ export async function runOcrLocally(
             tessedit_char_whitelist: "0123456789.,",
           });
           for (const [prefix, holeUrl] of holeEntries) {
-            let digits = "";
-            for (const psm of ["7", "8", "10", "6"]) {
+            const sectionText = extractDonutSectionForPcts(combinedMain, prefix);
+            const candidates: { digits: string; num: number; conf: number }[] = [];
+            for (const psm of ["7", "8", "6", "10"]) {
               await worker.setParameters({ tessedit_pageseg_mode: psm as never });
               const resHole = await worker.recognize(holeUrl, {}, { text: true, blocks: true });
               collectPageTokenConfidence(resHole.data, tokenMap);
-              digits = (resHole.data.text || "").replace(/[^\d.,]/g, "").trim();
-              if (/^\d[\d.,]*$/.test(digits)) break;
+              const d = (resHole.data.text || "").replace(/[^\d.,]/g, "").trim();
+              if (!/^\d[\d.,]*$/.test(d)) continue;
+              const num = parseNumber(d);
+              if (num === null || !Number.isInteger(num) || num < 0) continue;
+              if (!isValidDonutForPcts(num, sectionText)) continue;
+              const conf = typeof resHole.data.confidence === "number" ? resHole.data.confidence : 0;
+              candidates.push({ digits: d, num, conf });
+              // Jika >= 10 dan lolos validasi persentase pada PSM 7, langsung pakai (fast-path)
+              if (psm === "7" && num >= 10) break;
             }
-            if (/^\d[\d.,]*$/.test(digits)) {
-              crops.push(`${prefix} [RING]\n${digits}`);
+            if (candidates.length > 0) {
+              // Utamakan kandidat >= 10 jika ada kandidat < 10 yang merupakan potongan digitnya (mis. "7" vs "57"),
+              // lalu pilih berdasarkan konsensus terbanyak atau confidence tertinggi.
+              const hasMultiDigit = candidates.some((c) => c.num >= 10);
+              const pool = hasMultiDigit ? candidates.filter((c) => c.num >= 10) : candidates;
+              const counts = new Map<number, number>();
+              for (const c of pool) counts.set(c.num, (counts.get(c.num) ?? 0) + 1);
+              pool.sort((a, b) => (counts.get(b.num)! - counts.get(a.num)!) || (b.conf - a.conf));
+              crops.push(`${prefix} [RING]\n${pool[0].digits}`);
               solvedPrefixes.add(prefix);
             }
           }

@@ -1112,11 +1112,12 @@ function cleanDonutNoiseText(raw: string): string {
     .replace(/\b[A-Za-z]+\d+[A-Za-z]*\b/g, "")
     .replace(/\b\d+[A-Za-z]+\b/g, "")
     .replace(/\bLINER[ \t]+\d+\b/gi, "")
+    .replace(/\b\d{1,3}[.,]\d{1,2}\b/g, "")
     .replace(/\d+(?:[,.]\d+)?[ \t]*%/g, "");
 }
 
 /** Tolak angka kecil (< 10, mis. "2" terpotong dari "20") yang mustahil menghasilkan persentase slice donut yang terlihat (mis. 85,0% / 850%). */
-function isValidDonutForPcts(n: number, rawSectionText: string): boolean {
+export function isValidDonutForPcts(n: number, rawSectionText: string): boolean {
   if (n >= 10) return true;
   const pcts = [...rawSectionText.matchAll(/\b(\d{1,3}(?:[.,]\d+)?)\s*%/g)]
     .map((m) => {
@@ -1131,6 +1132,16 @@ function isValidDonutForPcts(n: number, rawSectionText: string): boolean {
     const cnt = Math.round((p / 100) * n);
     return cnt > 0 && cnt < n && Math.abs((cnt / n) * 100 - p) <= 1.5;
   });
+}
+
+/** Ambil potongan teks bagian Backlog atau To Expedite saja agar validasi persentase tidak tercampur donut lain. */
+export function extractDonutSectionForPcts(text: string, kind: "Backlog" | "To Expedite"): string {
+  if (kind === "Backlog") {
+    const m = text.match(/Backlog([\s\S]{0,1200}?)(?:(?:\b[1Il|][ \t]+)?(?:To\s+Expedite|Operation\s+Progress)|$)/i);
+    return m ? m[1] : text;
+  }
+  const m = text.match(/To\s+Expedite([\s\S]{0,1200}?)(?:(?:\b[1Il|][ \t]+)?Operation\s+Progress|$)/i);
+  return m ? m[1] : text;
 }
 
 function extractBacklog(text: string): {
