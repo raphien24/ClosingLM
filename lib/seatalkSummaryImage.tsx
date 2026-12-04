@@ -79,7 +79,7 @@ export async function generateDailySummaryImageBase64(
     cutoff === "C1"
       ? "Auto Summary 10:05 WIB"
       : cutoff === "C2"
-      ? "Auto Summary 14:05 WIB"
+      ? "Auto Summary 15:05 WIB"
       : "Auto Summary 00:05 WIB";
 
   const width = 1080;

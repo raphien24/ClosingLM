@@ -78,10 +78,10 @@ export const CUTOFF_CONFIG: Record<CutoffSlot, CutoffConfigItem> = {
     id: "C2",
     label: "Cutoff 2",
     shortLabel: "Cutoff 2",
-    badgeLabel: "12:00–14:00 WIB",
-    windowLabel: "12:00 – 14:00 WIB",
+    badgeLabel: "12:00–15:00 WIB",
+    windowLabel: "12:00 – 15:00 WIB",
     startSec: 12 * 3600,
-    endSec: 14 * 3600,
+    endSec: 15 * 3600,
     strictLock: true,
   },
   C3: {
@@ -212,7 +212,7 @@ export function getDefaultInputCutoff(
   const { todayYmd, elapsedSec } = getWibClockInfo(now);
   if (targetDate !== todayYmd) return "C3";
   if (elapsedSec >= 8 * 3600 && elapsedSec <= 10 * 3600) return "C1";
-  if (elapsedSec >= 12 * 3600 && elapsedSec <= 14 * 3600) return "C2";
+  if (elapsedSec >= 12 * 3600 && elapsedSec <= 15 * 3600) return "C2";
   return "C3";
 }
 
@@ -278,17 +278,17 @@ export function getNavbarCountdownPhase(now: Date = new Date()): NavbarCountdown
     };
   }
 
-  if (elapsedSec <= 14 * 3600) {
-    const remainingSec = 14 * 3600 - elapsedSec;
+  if (elapsedSec <= 15 * 3600) {
+    const remainingSec = 15 * 3600 - elapsedSec;
     const urgency =
       remainingSec < 900 ? "critical" : remainingSec < 2700 ? "warning" : "normal";
     return {
       label: "Batas Cutoff 2",
       badgeText:
-        urgency === "critical" ? "Kritis" : urgency === "warning" ? "Segera" : "s/d 14:00",
+        urgency === "critical" ? "Kritis" : urgency === "warning" ? "Segera" : "s/d 15:00",
       subLabel: "Cutoff 2 · WIB",
       remainingSec,
-      remainingPct: Math.min(100, Math.max(0, (remainingSec / 7200) * 100)),
+      remainingPct: Math.min(100, Math.max(0, (remainingSec / (3 * 3600)) * 100)),
       urgency,
     };
   }
@@ -300,7 +300,7 @@ export function getNavbarCountdownPhase(now: Date = new Date()): NavbarCountdown
       badgeText: "18:00 WIB",
       subLabel: "C3 · WIB",
       remainingSec,
-      remainingPct: Math.min(100, Math.max(0, (remainingSec / (4 * 3600)) * 100)),
+      remainingPct: Math.min(100, Math.max(0, (remainingSec / (3 * 3600)) * 100)),
       urgency: "normal",
     };
   }

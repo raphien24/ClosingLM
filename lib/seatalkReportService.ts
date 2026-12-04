@@ -54,7 +54,7 @@ export function getLastSokoConfirmSettingKey(cutoff: CutoffSlot): string {
 export function detectSokoAutoConfirmSlot(now: Date = new Date()): CutoffSlot {
   const { elapsedSec } = getWibClockInfo(now);
   if (elapsedSec >= 8 * 3600 && elapsedSec <= 10 * 3600) return "C1";
-  if (elapsedSec >= 12 * 3600 && elapsedSec <= 14 * 3600) return "C2";
+  if (elapsedSec >= 12 * 3600 && elapsedSec <= 15 * 3600) return "C2";
   return "C3";
 }
 
@@ -802,23 +802,23 @@ const CUTOFF_SUMMARY_SCHEDULE: Record<
     updatedBy: "cron-cutoff-summary-1005",
   },
   C2: {
-    jobLabel: "Summary Cutoff 2 (14:05)",
-    start: "14:00",
+    jobLabel: "Summary Cutoff 2 (15:05)",
+    start: "15:00",
     end: "18:00",
     key: "seatalk_last_cutoff_summary_c2_ymd",
-    updatedBy: "cron-cutoff-summary-1405",
+    updatedBy: "cron-cutoff-summary-1505",
   },
 };
 
 export function detectCutoffSummarySlot(now: Date = new Date()): "C1" | "C2" | null {
   const { elapsedSec } = getWibClockInfo(now);
   if (elapsedSec >= 10 * 3600 && elapsedSec < 12 * 3600) return "C1";
-  if (elapsedSec >= 14 * 3600 && elapsedSec < 18 * 3600) return "C2";
+  if (elapsedSec >= 15 * 3600 && elapsedSec < 18 * 3600) return "C2";
   return null;
 }
 
 /**
- * Job 5 (10:05 C1 & 14:05 C2 WIB): Summary seluruh Hub setelah jendela Cutoff 1 / Cutoff 2 berakhir.
+ * Job 5 (10:05 C1 & 15:05 C2 WIB): Summary seluruh Hub setelah jendela Cutoff 1 / Cutoff 2 berakhir.
  */
 export async function runCutoffSummaryJob(options?: {
   cutoff?: "C1" | "C2";
@@ -831,7 +831,7 @@ export async function runCutoffSummaryJob(options?: {
     return {
       skipped: true,
       reason:
-        "Di luar jendela Summary Cutoff (10:00–12:00 untuk Cutoff 1, 14:00–18:00 untuk Cutoff 2).",
+        "Di luar jendela Summary Cutoff (10:00–12:00 untuk Cutoff 1, 15:00–18:00 untuk Cutoff 2).",
       targetDate,
     };
   }
@@ -1050,7 +1050,7 @@ const SOKO_CONFIRM_SCHEDULE: Record<
   C2: {
     jobLabel: "Auto Confirm Soko Cutoff 2",
     start: "12:00",
-    end: "14:00",
+    end: "15:00",
     updatedBy: "cron-soko-confirm-c2",
   },
   C3: {

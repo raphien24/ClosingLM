@@ -87,7 +87,7 @@ export function ClosingCountdownWidget({
   if (isDrawer) {
     return (
       <div
-        title="Jadwal Cutoff (WIB): Cutoff 1 (08:00–10:00) · Cutoff 2 (12:00–14:00) · Closing (18:00–00:00)"
+        title="Jadwal Cutoff (WIB): Cutoff 1 (08:00–10:00) · Cutoff 2 (12:00–15:00) · Closing (18:00–00:00)"
         className={cn(
           "relative flex flex-col gap-2 w-full rounded-xl border px-3 py-2.5 backdrop-blur-md transition-colors",
           theme.box
@@ -167,7 +167,7 @@ export function ClosingCountdownWidget({
 
   return (
     <div
-      title="Jadwal Cutoff (WIB): Cutoff 1 (08:00–10:00) · Cutoff 2 (12:00–14:00) · Closing (18:00–00:00)"
+      title="Jadwal Cutoff (WIB): Cutoff 1 (08:00–10:00) · Cutoff 2 (12:00–15:00) · Closing (18:00–00:00)"
       className={cn(
         "hidden lg:flex relative items-center gap-2 2xl:gap-2.5 rounded-xl 2xl:rounded-2xl border px-2.5 py-1.5 backdrop-blur-md transition-colors flex-shrink-0",
         theme.box

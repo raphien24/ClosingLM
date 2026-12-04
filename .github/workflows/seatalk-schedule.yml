@@ -65,7 +65,7 @@ jobs:
           echo "HTTP $CODE: $BODY"
           test "$CODE" -ge 200 && test "$CODE" -lt 300
 
-      - name: Run 14:05 WIB Summary Cutoff 2
+      - name: Run 15:05 WIB Summary Cutoff 2
         if: github.event.inputs.job == 'cutoff-summary-c2' || github.event.inputs.job == 'all'
         run: |
           KEY="${API_KEY:-spx-soko-jtt08-secure-2026}"

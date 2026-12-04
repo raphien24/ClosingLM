@@ -262,7 +262,7 @@ export async function POST(req: NextRequest) {
           elapsedSec <= 10 * 3600) ||
           (explicitCutoff === "C2" &&
             elapsedSec >= 12 * 3600 &&
-            elapsedSec <= 14 * 3600));
+            elapsedSec <= 15 * 3600));
 
       if (isSokoHub && autoConfirmPref !== false && (autoConfirmPref === true || readyBySchedule)) {
         autoConfirmResult = await triggerSokoAutoConfirm(
@@ -340,7 +340,7 @@ export async function POST(req: NextRequest) {
 
       if (elapsedSec >= 8 * 3600 && elapsedSec <= 10 * 3600) {
         intradaySlot = "C1";
-      } else if (elapsedSec >= 12 * 3600 && elapsedSec <= 14 * 3600) {
+      } else if (elapsedSec >= 12 * 3600 && elapsedSec <= 15 * 3600) {
         intradaySlot = "C2";
       }
 
