@@ -629,8 +629,8 @@ export default function DashboardMonthlyPage() {
               </div>
             </div>
 
-            {/* 7 Summary Metric Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3.5">
+            {/* 4 Summary Metric Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
               <div className="hover-lift bg-gradient-to-br from-[#f6faff] to-[#e9f2fe] dark:from-[#1e293b] dark:to-[#142238] rounded-2xl border border-blue-200/85 dark:border-slate-700/80 border-t-[3px] border-t-blue-600 dark:border-t-blue-500 p-4 shadow-sm">
                 <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
                   Total Delivered
@@ -640,18 +640,6 @@ export default function DashboardMonthlyPage() {
                 </p>
                 <p className="text-xs text-gray-400 mt-1">
                   Parcels delivered this month
-                </p>
-              </div>
-
-              <div className="hover-lift bg-gradient-to-br from-[#f7fdfc] to-[#e5f6f3] dark:from-[#1e293b] dark:to-[#13292d] rounded-2xl border border-teal-200/85 dark:border-slate-700/80 border-t-[3px] border-t-teal-600 dark:border-t-teal-500 p-4 shadow-sm">
-                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
-                  Active Shifts
-                </p>
-                <p className="mt-1.5 text-2xl font-extrabold text-gray-900 tabular-nums">
-                  {data.totalShifts.toLocaleString("en-US")}
-                </p>
-                <p className="text-xs text-gray-400 mt-1">
-                  Total active courier shifts
                 </p>
               </div>
 
@@ -689,30 +677,6 @@ export default function DashboardMonthlyPage() {
                 )}
               </div>
 
-              <div className="hover-lift bg-gradient-to-br from-[#f7f8ff] to-[#ebeffe] dark:from-[#1e293b] dark:to-[#17213a] rounded-2xl border border-indigo-200/85 dark:border-slate-700/80 border-t-[3px] border-t-indigo-600 dark:border-t-indigo-500 p-4 shadow-sm">
-                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
-                  Avg Daily Productivity
-                </p>
-                <p className="mt-1.5 text-2xl font-extrabold text-gray-900 tabular-nums">
-                  {data.avgProductivity.toFixed(1)}
-                </p>
-                <p className="text-xs text-gray-400 mt-1">
-                  Delivered per shift
-                </p>
-              </div>
-
-              <div className="hover-lift bg-gradient-to-br from-[#fffdf7] to-[#fdf3dc] dark:from-[#1e293b] dark:to-[#282116] rounded-2xl border border-amber-200/85 dark:border-slate-700/80 border-t-[3px] border-t-amber-500 dark:border-t-amber-400 p-4 shadow-sm">
-                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
-                  Monthly Target
-                </p>
-                <p className="mt-1.5 text-2xl font-extrabold text-gray-900 tabular-nums">
-                  {data.target.toFixed(1)}
-                </p>
-                <p className="text-xs text-gray-400 mt-1">
-                  Target per shift (avg)
-                </p>
-              </div>
-
               <div className="hover-lift bg-gradient-to-br from-[#f8fafc] to-[#eaeff6] dark:from-[#1e293b] dark:to-[#161f2e] rounded-2xl border border-slate-300/85 dark:border-slate-700/80 border-t-[3px] border-t-slate-600 dark:border-t-slate-400 p-4 shadow-sm">
                 <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
                   Operating Days
@@ -743,7 +707,7 @@ export default function DashboardMonthlyPage() {
                     type="button"
                     onClick={() => setShowDailyActiveModal(true)}
                     title="Klik untuk melihat detail Daily Active Rate"
-                    className="text-left group cursor-pointer col-span-2 sm:col-span-1 hover-lift bg-gradient-to-br from-[#f8fdfc] to-[#e6f7f4] dark:from-[#1e293b] dark:to-[#13292d] rounded-2xl border border-teal-200/85 dark:border-slate-700/80 border-t-[3px] border-t-teal-600 dark:border-t-teal-500 hover:border-teal-400 dark:hover:border-teal-400/70 p-4 shadow-sm flex flex-col justify-between transition-colors"
+                    className="text-left group cursor-pointer hover-lift bg-gradient-to-br from-[#f8fdfc] to-[#e6f7f4] dark:from-[#1e293b] dark:to-[#13292d] rounded-2xl border border-teal-200/85 dark:border-slate-700/80 border-t-[3px] border-t-teal-600 dark:border-t-teal-500 hover:border-teal-400 dark:hover:border-teal-400/70 p-4 shadow-sm flex flex-col justify-between transition-colors"
                   >
                     <div className="w-full">
                       <div className="flex items-center justify-between gap-2">
