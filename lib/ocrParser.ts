@@ -1336,7 +1336,20 @@ function extractParcelSweeper(text: string): {
   let total: number | null = null;
   let scanned_pct: number | null = null;
 
-  // 1. Cara Ctrl+A / Ctrl+C (Teks DOM bersih):
+  // 1a. Prioritaskan persentase eksplisit yang tertulis langsung di kartu/halaman
+  // (misal "93.55% Expected Order Scanned" atau OCR "1 00%"), karena angka pada
+  // gauge SPX bisa berbeda tipis dari perhitungan kasar (Scanned / Total) * 100.
+  const anchoredPct = srcText.match(
+    /(\d+(?:[ \t]+\d+)*(?:[.,]\d+)?)[ \t]*%[\s\r\n]*Expected\s+Orders?\s+Scanned/i
+  );
+  const explicitPct =
+    anchoredPct ?? srcText.match(/(\d+(?:[ \t]+\d+)*(?:[.,]\d+)?)[ \t]*%/i);
+  if (explicitPct) {
+    const p = parseNumber(explicitPct[1].replace(/[ \t]+/g, ""));
+    if (p !== null && p >= 0 && p <= 100) scanned_pct = p;
+  }
+
+  // 1b. Cara Ctrl+A / Ctrl+C (Teks DOM bersih) atau OCR panel kiri yang terbaca utuh:
   // Cari pola eksplisit "Total <angka> Unscanned <angka> Scanned <angka>"
   const explicitTriple = srcText.match(
     /\bTotal\s+(\d[\d.,]*)\s+Unscanned\s+(\d[\d.,]*)\s+Scanned\s+(\d[\d.,]*)/i
@@ -1345,20 +1358,15 @@ function extractParcelSweeper(text: string): {
     total = parseNumber(explicitTriple[1]);
     const unscanned = parseNumber(explicitTriple[2]);
     const scanned   = parseNumber(explicitTriple[3]);
-    if (total !== null && total > 0 && scanned !== null) {
-      scanned_pct = Math.round((scanned / total) * 1000) / 10;
-    } else if (total === 0) {
-      scanned_pct = 100;
-    } else if (unscanned === 0 && total !== null && total > 0) {
-      scanned_pct = 100;
+    if (scanned_pct === null) {
+      if (total !== null && total > 0 && scanned !== null) {
+        scanned_pct = Math.round((scanned / total) * 1000) / 10;
+      } else if (total === 0) {
+        scanned_pct = 100;
+      } else if (unscanned === 0 && total !== null && total > 0) {
+        scanned_pct = 100;
+      }
     }
-  }
-
-  // Jika persentase juga tertulis langsung sebelum "Expected Order Scanned" (misal "100% Expected Order Scanned" atau OCR "1 00%")
-  const explicitPct = srcText.match(/(\d+(?:[ \t]+\d+)*(?:[.,]\d+)?)[ \t]*%/i);
-  if (scanned_pct === null && explicitPct) {
-    const p = parseNumber(explicitPct[1].replace(/[ \t]+/g, ""));
-    if (p !== null && p >= 0 && p <= 100) scanned_pct = p;
   }
 
   // Jika Total tertulis setelah kata "Total" sebelum "Unscanned" (toleran simbol ikon tooltip seperti "©", "®", "&", "(?)")
