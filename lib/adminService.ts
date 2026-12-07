@@ -44,8 +44,12 @@ interface IndexedAdminRecord extends AdminRecord {
   rowIndex: number;
 }
 
+let adminSheetEnsured = false;
+
 async function ensureAdminSheetSeeded(skipCache = false): Promise<string[][]> {
-  await ensureSheet(ADMIN_SHEET, ADMIN_HEADERS);
+  if (!adminSheetEnsured) {
+    await ensureSheet(ADMIN_SHEET, ADMIN_HEADERS);
+  }
   let data = await getSheetData(ADMIN_SHEET, { skipCache });
   if (data.length <= 1) {
     const ts = nowWIBTimestamp();
@@ -56,6 +60,9 @@ async function ensureAdminSheetSeeded(skipCache = false): Promise<string[][]> {
     }
     invalidateSheetCache(ADMIN_SHEET);
     data = await getSheetData(ADMIN_SHEET, { skipCache: true });
+  }
+  if (data.length > 1) {
+    adminSheetEnsured = true;
   }
   return data;
 }

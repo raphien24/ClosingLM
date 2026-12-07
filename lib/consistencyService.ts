@@ -35,6 +35,13 @@ const EMPTY_CONSISTENCY: HubConsistencyInfo = {
   completedMonthLabel: null,
 };
 
+const CONSISTENCY_CACHE_TTL_MS = 10 * 60_000;
+const hubConsistencyCache = new Map<
+  string,
+  { info: HubConsistencyInfo; dateYmd: string; expiresAt: number }
+>();
+let inFlightConsistencyRead: Promise<Map<string, HubConsistencyInfo>> | null = null;
+
 function shiftYMD(ymd: string, deltaDays: number): string {
   const [y, m, d] = ymd.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
@@ -147,8 +154,8 @@ function evaluateDatesForHub(
 export async function getConsistentHubsMap(
   targetHubs?: string[]
 ): Promise<Map<string, HubConsistencyInfo>> {
-  const sheetData = await getSheetData(DATA_CLOSING_SHEET);
   const today = todayWIB();
+  const now = Date.now();
 
   const targetKeyToDisplay = new Map<string, string>();
   if (targetHubs) {
@@ -157,51 +164,114 @@ export async function getConsistentHubsMap(
       if (clean) targetKeyToDisplay.set(clean.toLowerCase(), clean);
     }
     if (targetKeyToDisplay.size === 0) return new Map();
+
+    // Jika seluruh hub target sudah ada di cache konsistensi 10 menit, kembalikan langsung tanpa baca Sheets
+    const cachedResult = new Map<string, HubConsistencyInfo>();
+    let allCached = true;
+    for (const hubKey of targetKeyToDisplay.keys()) {
+      const entry = hubConsistencyCache.get(hubKey);
+      if (entry && entry.dateYmd === today && entry.expiresAt > now) {
+        cachedResult.set(hubKey, entry.info);
+      } else {
+        allCached = false;
+        break;
+      }
+    }
+    if (allCached) return cachedResult;
   }
 
-  const closingDatesByHub = new Map<string, Set<string>>();
-  const displayNameByHubKey = new Map<string, string>();
+  const computeAndCache = async (): Promise<Map<string, HubConsistencyInfo>> => {
+    const sheetData = await getSheetData(DATA_CLOSING_SHEET);
 
-  for (let i = 1; i < sheetData.length; i++) {
-    const r = sheetData[i];
-    if (!r || r.length < 2) continue;
-    const rawHub = String(r[1] ?? "").trim();
-    const hubKey = rawHub.toLowerCase();
-    if (!hubKey) continue;
-    if (targetHubs && !targetKeyToDisplay.has(hubKey)) continue;
+    const closingDatesByHub = new Map<string, Set<string>>();
+    const displayNameByHubKey = new Map<string, string>();
 
-    const ymd = normalizeToYMD(r[0]);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || ymd > today) continue;
+    for (let i = 1; i < sheetData.length; i++) {
+      const r = sheetData[i];
+      if (!r || r.length < 2) continue;
+      const rawHub = String(r[1] ?? "").trim();
+      const hubKey = rawHub.toLowerCase();
+      if (!hubKey) continue;
+      if (targetHubs && !targetKeyToDisplay.has(hubKey)) continue;
 
-    if (!displayNameByHubKey.has(hubKey)) {
-      displayNameByHubKey.set(hubKey, targetKeyToDisplay.get(hubKey) || rawHub);
+      // Lewati hub yang sudah punya cache segar 10 menit
+      if (targetHubs) {
+        const cached = hubConsistencyCache.get(hubKey);
+        if (cached && cached.dateYmd === today && cached.expiresAt > Date.now()) continue;
+      }
+
+      const ymd = normalizeToYMD(r[0]);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || ymd > today) continue;
+
+      if (!displayNameByHubKey.has(hubKey)) {
+        displayNameByHubKey.set(hubKey, targetKeyToDisplay.get(hubKey) || rawHub);
+      }
+
+      let set = closingDatesByHub.get(hubKey);
+      if (!set) {
+        set = new Set<string>();
+        closingDatesByHub.set(hubKey, set);
+      }
+      set.add(ymd);
     }
 
-    let set = closingDatesByHub.get(hubKey);
-    if (!set) {
-      set = new Set<string>();
-      closingDatesByHub.set(hubKey, set);
+    const fetched = new Map<string, HubConsistencyInfo>();
+    if (closingDatesByHub.size > 0) {
+      // Ambil sheet RAW_<HUB> sekaligus dalam 1 batchGetSheetData call
+      const hubKeys = Array.from(closingDatesByHub.keys());
+      const rawSheetNames = hubKeys.map((k) => RAW_SHEET(displayNameByHubKey.get(k)!));
+      const prodSheetsMap = await batchGetSheetData(rawSheetNames);
+
+      const expiresAt = Date.now() + CONSISTENCY_CACHE_TTL_MS;
+      for (let i = 0; i < hubKeys.length; i++) {
+        const hubKey = hubKeys[i];
+        const closingDates = closingDatesByHub.get(hubKey)!;
+        const prodRows = prodSheetsMap.get(rawSheetNames[i]) || [];
+        const prodDates = extractProductivityDates(prodRows, today);
+        const completeDates = intersectDates(closingDates, prodDates);
+        const info = evaluateDatesForHub(completeDates, today);
+        hubConsistencyCache.set(hubKey, { info, dateYmd: today, expiresAt });
+        fetched.set(hubKey, info);
+      }
     }
-    set.add(ymd);
+
+    // Cache juga hub target yang belum punya histori agar tidak di-scan ulang dalam 10 menit
+    if (targetHubs) {
+      const expiresAt = Date.now() + CONSISTENCY_CACHE_TTL_MS;
+      const merged = new Map<string, HubConsistencyInfo>();
+      for (const hubKey of targetKeyToDisplay.keys()) {
+        const entry = hubConsistencyCache.get(hubKey);
+        if (entry && entry.dateYmd === today && entry.expiresAt > Date.now()) {
+          merged.set(hubKey, entry.info);
+        } else if (fetched.has(hubKey)) {
+          merged.set(hubKey, fetched.get(hubKey)!);
+        } else {
+          hubConsistencyCache.set(hubKey, {
+            info: EMPTY_CONSISTENCY,
+            dateYmd: today,
+            expiresAt,
+          });
+          merged.set(hubKey, EMPTY_CONSISTENCY);
+        }
+      }
+      return merged;
+    }
+
+    return fetched;
+  };
+
+  if (!targetHubs) {
+    if (inFlightConsistencyRead) return inFlightConsistencyRead;
+    const p = computeAndCache();
+    inFlightConsistencyRead = p;
+    try {
+      return await p;
+    } finally {
+      if (inFlightConsistencyRead === p) inFlightConsistencyRead = null;
+    }
   }
 
-  if (closingDatesByHub.size === 0) return new Map();
-
-  // Ambil sheet RAW_<HUB> sekaligus dalam 1 batchGetSheetData call
-  const hubKeys = Array.from(closingDatesByHub.keys());
-  const rawSheetNames = hubKeys.map((k) => RAW_SHEET(displayNameByHubKey.get(k)!));
-  const prodSheetsMap = await batchGetSheetData(rawSheetNames);
-
-  const result = new Map<string, HubConsistencyInfo>();
-  for (let i = 0; i < hubKeys.length; i++) {
-    const hubKey = hubKeys[i];
-    const closingDates = closingDatesByHub.get(hubKey)!;
-    const prodRows = prodSheetsMap.get(rawSheetNames[i]) || [];
-    const prodDates = extractProductivityDates(prodRows, today);
-    const completeDates = intersectDates(closingDates, prodDates);
-    result.set(hubKey, evaluateDatesForHub(completeDates, today));
-  }
-  return result;
+  return computeAndCache();
 }
 
 export async function getHubConsistency(

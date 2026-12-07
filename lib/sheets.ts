@@ -26,17 +26,104 @@ function getSheetsClient() {
   return google.sheets({ version: "v4", auth });
 }
 
-// Cache in-memory sederhana (TTL 30 detik) untuk mengurangi kuota read Google Sheets API
+// Cache in-memory sederhana untuk mengurangi kuota read Google Sheets API
 const sheetCache = new Map<string, { data: string[][]; expiresAt: number }>();
-let sheetListCache: { titles: string[]; expiresAt: number } | null = null;
-const CACHE_TTL_MS = 30_000;
+const inFlightSheetReads = new Map<string, Promise<string[][]>>();
+const inFlightExternalReads = new Map<string, Promise<string[][]>>();
+
+interface CachedSheetMeta {
+  sheetId: number | null;
+  title: string;
+  hidden: boolean;
+  rowCount: number;
+}
+
+let sheetMetaCache: { items: CachedSheetMeta[]; expiresAt: number } | null = null;
+let inFlightMetaRead: Promise<CachedSheetMeta[]> | null = null;
+
+const CACHE_TTL_MS = 45_000;
+const META_CACHE_TTL_MS = 120_000;
+
+function isRetryableSheetsError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as {
+    code?: number | string;
+    status?: number;
+    message?: string;
+    response?: { status?: number };
+  };
+  const status = e.status ?? e.response?.status ?? (typeof e.code === "number" ? e.code : undefined);
+  if (status === 429 || status === 500 || status === 502 || status === 503) {
+    return true;
+  }
+  const msg = String(e.message ?? "");
+  return /quota exceeded|rate limit|too many requests|resource exhausted|backend error|service unavailable/i.test(
+    msg
+  );
+}
+
+async function withSheetsRetry<T>(fn: () => Promise<T>): Promise<T> {
+  const delays = [1500, 3000, 6000, 10000];
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt === delays.length || !isRetryableSheetsError(err)) {
+        throw err;
+      }
+      const jitter = Math.floor(Math.random() * 400);
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt] + jitter));
+    }
+  }
+  throw lastErr;
+}
 
 export function invalidateSheetCache(sheetName?: string) {
   if (sheetName) {
     sheetCache.delete(sheetName);
   } else {
     sheetCache.clear();
-    sheetListCache = null;
+    sheetMetaCache = null;
+  }
+}
+
+async function getSpreadsheetMeta(skipCache = false): Promise<CachedSheetMeta[]> {
+  if (!skipCache && sheetMetaCache && sheetMetaCache.expiresAt > Date.now()) {
+    return sheetMetaCache.items;
+  }
+  if (!skipCache && inFlightMetaRead) {
+    return inFlightMetaRead;
+  }
+
+  const promise = (async () => {
+    const sheets = getSheetsClient();
+    const meta = await withSheetsRetry(() =>
+      sheets.spreadsheets.get({
+        spreadsheetId: SPREADSHEET_ID,
+        fields: "sheets.properties(sheetId,title,hidden,gridProperties.rowCount)",
+      })
+    );
+    const items: CachedSheetMeta[] = (meta.data.sheets || []).map((s) => ({
+      sheetId: s.properties?.sheetId ?? null,
+      title: s.properties?.title || "",
+      hidden: Boolean(s.properties?.hidden),
+      rowCount: s.properties?.gridProperties?.rowCount ?? 1000,
+    }));
+    sheetMetaCache = { items, expiresAt: Date.now() + META_CACHE_TTL_MS };
+    return items;
+  })();
+
+  if (!skipCache) {
+    inFlightMetaRead = promise;
+  }
+  try {
+    return await promise;
+  } finally {
+    if (inFlightMetaRead === promise) {
+      inFlightMetaRead = null;
+    }
   }
 }
 
@@ -54,32 +141,51 @@ export async function getSheetData(
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data;
     }
+    const existingFlight = inFlightSheetReads.get(sheetName);
+    if (existingFlight) {
+      return existingFlight;
+    }
   }
 
-  const sheets = getSheetsClient();
-  const response = await sheets.spreadsheets.values.get({
-    spreadsheetId: SPREADSHEET_ID,
-    range: sheetName,
-    valueRenderOption: "UNFORMATTED_VALUE",
-    dateTimeRenderOption: "FORMATTED_STRING",
-  });
+  const fetchPromise = (async () => {
+    const sheets = getSheetsClient();
+    const response = await withSheetsRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId: SPREADSHEET_ID,
+        range: sheetName,
+        valueRenderOption: "UNFORMATTED_VALUE",
+        dateTimeRenderOption: "FORMATTED_STRING",
+      })
+    );
 
-  const rawRows = (response.data.values as unknown[][]) || [];
-  const normalized: string[][] = rawRows.map((row) =>
-    (row || []).map((cell) => (cell === null || cell === undefined ? "" : String(cell)))
-  );
+    const rawRows = (response.data.values as unknown[][]) || [];
+    const normalized: string[][] = rawRows.map((row) =>
+      (row || []).map((cell) => (cell === null || cell === undefined ? "" : String(cell)))
+    );
 
-  sheetCache.set(sheetName, {
-    data: normalized,
-    expiresAt: Date.now() + CACHE_TTL_MS,
-  });
+    sheetCache.set(sheetName, {
+      data: normalized,
+      expiresAt: Date.now() + CACHE_TTL_MS,
+    });
 
-  return normalized;
+    return normalized;
+  })();
+
+  if (!options?.skipCache) {
+    inFlightSheetReads.set(sheetName, fetchPromise);
+  }
+  try {
+    return await fetchPromise;
+  } finally {
+    if (inFlightSheetReads.get(sheetName) === fetchPromise) {
+      inFlightSheetReads.delete(sheetName);
+    }
+  }
 }
 
 /**
  * Ambil range data dari spreadsheet eksternal (misal STD SD) menggunakan kredensial Service Account aplikasi,
- * dilengkapi cache in-memory 30 detik agar respons cepat & hemat kuota API.
+ * dilengkapi cache in-memory 45 detik agar respons cepat & hemat kuota API.
  */
 export async function getExternalSheetValues(
   spreadsheetId: string,
@@ -92,27 +198,46 @@ export async function getExternalSheetValues(
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data;
     }
+    const existingFlight = inFlightExternalReads.get(cacheKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
   }
 
-  const sheets = getSheetsClient();
-  const response = await sheets.spreadsheets.values.get({
-    spreadsheetId,
-    range,
-    valueRenderOption: options?.valueRenderOption || "FORMATTED_VALUE",
-    dateTimeRenderOption: "FORMATTED_STRING",
-  });
+  const fetchPromise = (async () => {
+    const sheets = getSheetsClient();
+    const response = await withSheetsRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId,
+        range,
+        valueRenderOption: options?.valueRenderOption || "FORMATTED_VALUE",
+        dateTimeRenderOption: "FORMATTED_STRING",
+      })
+    );
 
-  const rawRows = (response.data.values as unknown[][]) || [];
-  const normalized: string[][] = rawRows.map((row) =>
-    (row || []).map((cell) => (cell === null || cell === undefined ? "" : String(cell)))
-  );
+    const rawRows = (response.data.values as unknown[][]) || [];
+    const normalized: string[][] = rawRows.map((row) =>
+      (row || []).map((cell) => (cell === null || cell === undefined ? "" : String(cell)))
+    );
 
-  sheetCache.set(cacheKey, {
-    data: normalized,
-    expiresAt: Date.now() + CACHE_TTL_MS,
-  });
+    sheetCache.set(cacheKey, {
+      data: normalized,
+      expiresAt: Date.now() + CACHE_TTL_MS,
+    });
 
-  return normalized;
+    return normalized;
+  })();
+
+  if (!options?.skipCache) {
+    inFlightExternalReads.set(cacheKey, fetchPromise);
+  }
+  try {
+    return await fetchPromise;
+  } finally {
+    if (inFlightExternalReads.get(cacheKey) === fetchPromise) {
+      inFlightExternalReads.delete(cacheKey);
+    }
+  }
 }
 
 /**
@@ -135,14 +260,16 @@ export async function updateRow(
 ): Promise<void> {
   const sheets = getSheetsClient();
   const range = `${sheetName}!A${rowIndex}`;
-  await sheets.spreadsheets.values.update({
-    spreadsheetId: SPREADSHEET_ID,
-    range,
-    valueInputOption: "RAW",
-    requestBody: {
-      values: [values],
-    },
-  });
+  await withSheetsRetry(() =>
+    sheets.spreadsheets.values.update({
+      spreadsheetId: SPREADSHEET_ID,
+      range,
+      valueInputOption: "RAW",
+      requestBody: {
+        values: [values],
+      },
+    })
+  );
   invalidateSheetCache(sheetName);
 }
 
@@ -202,70 +329,86 @@ export async function findRows(
  * Cek apakah sheet dengan nama tertentu sudah ada
  */
 export async function sheetExists(sheetName: string): Promise<boolean> {
-  const sheets = getSheetsClient();
-  const meta = await sheets.spreadsheets.get({ spreadsheetId: SPREADSHEET_ID });
-  return (meta.data.sheets || []).some(
-    (s) => s.properties?.title === sheetName
-  );
+  const titles = await listSheets();
+  return titles.includes(sheetName);
 }
 
 /**
  * Buat sheet baru dengan header tertentu.
- * Jika sheet sudah ada, tidak melakukan apa-apa.
+ * Jika sheet sudah ada, tidak melakukan apa-apa (hemat kuota read memakai cache metadata).
  */
 export async function ensureSheet(
   sheetName: string,
   header: string[],
   options?: { hidden?: boolean }
 ): Promise<void> {
-  const sheets = getSheetsClient();
-  const meta = await sheets.spreadsheets.get({ spreadsheetId: SPREADSHEET_ID });
-  const existingSheet = (meta.data.sheets || []).find(
-    (s) => s.properties?.title === sheetName
-  );
+  const metaItems = await getSpreadsheetMeta();
+  let existingSheet = metaItems.find((s) => s.title === sheetName);
 
+  // Jika sudah ada dan tidak butuh disembunyikan (atau sudah tersembunyi), langsung return tanpa API call
+  if (existingSheet && (!options?.hidden || existingSheet.hidden)) {
+    return;
+  }
+
+  // Re-check metadata fresh sebelum addSheet agar tidak bentrok pada concurrent cold start
+  if (!existingSheet) {
+    const freshMeta = await getSpreadsheetMeta(true);
+    existingSheet = freshMeta.find((s) => s.title === sheetName);
+    if (existingSheet && (!options?.hidden || existingSheet.hidden)) {
+      return;
+    }
+  }
+
+  const sheets = getSheetsClient();
   if (!existingSheet) {
     // Buat sheet baru
-    await sheets.spreadsheets.batchUpdate({
-      spreadsheetId: SPREADSHEET_ID,
-      requestBody: {
-        requests: [
-          {
-            addSheet: {
-              properties: {
-                title: sheetName,
-                ...(options?.hidden ? { hidden: true } : {}),
+    await withSheetsRetry(() =>
+      sheets.spreadsheets.batchUpdate({
+        spreadsheetId: SPREADSHEET_ID,
+        requestBody: {
+          requests: [
+            {
+              addSheet: {
+                properties: {
+                  title: sheetName,
+                  ...(options?.hidden ? { hidden: true } : {}),
+                },
               },
             },
-          },
-        ],
-      },
-    });
+          ],
+        },
+      })
+    );
     // Tulis header
-    await sheets.spreadsheets.values.update({
-      spreadsheetId: SPREADSHEET_ID,
-      range: `${sheetName}!A1`,
-      valueInputOption: "RAW",
-      requestBody: { values: [header] },
-    });
-    sheetListCache = null;
-  } else if (options?.hidden && existingSheet.properties?.sheetId != null && !existingSheet.properties.hidden) {
-    await sheets.spreadsheets.batchUpdate({
-      spreadsheetId: SPREADSHEET_ID,
-      requestBody: {
-        requests: [
-          {
-            updateSheetProperties: {
-              properties: {
-                sheetId: existingSheet.properties.sheetId,
-                hidden: true,
+    await withSheetsRetry(() =>
+      sheets.spreadsheets.values.update({
+        spreadsheetId: SPREADSHEET_ID,
+        range: `${sheetName}!A1`,
+        valueInputOption: "RAW",
+        requestBody: { values: [header] },
+      })
+    );
+    sheetMetaCache = null;
+  } else if (options?.hidden && existingSheet.sheetId != null && !existingSheet.hidden) {
+    await withSheetsRetry(() =>
+      sheets.spreadsheets.batchUpdate({
+        spreadsheetId: SPREADSHEET_ID,
+        requestBody: {
+          requests: [
+            {
+              updateSheetProperties: {
+                properties: {
+                  sheetId: existingSheet!.sheetId!,
+                  hidden: true,
+                },
+                fields: "hidden",
               },
-              fields: "hidden",
             },
-          },
-        ],
-      },
-    });
+          ],
+        },
+      })
+    );
+    sheetMetaCache = null;
   }
 }
 
@@ -273,14 +416,8 @@ export async function ensureSheet(
  * Daftar semua sheet yang ada di spreadsheet
  */
 export async function listSheets(): Promise<string[]> {
-  if (sheetListCache && sheetListCache.expiresAt > Date.now()) {
-    return sheetListCache.titles;
-  }
-  const sheets = getSheetsClient();
-  const meta = await sheets.spreadsheets.get({ spreadsheetId: SPREADSHEET_ID });
-  const titles = (meta.data.sheets || []).map((s) => s.properties?.title || "");
-  sheetListCache = { titles, expiresAt: Date.now() + CACHE_TTL_MS };
-  return titles;
+  const items = await getSpreadsheetMeta();
+  return items.map((s) => s.title);
 }
 
 /**
@@ -322,12 +459,14 @@ export async function batchGetSheetData(
   if (toFetch.length === 0) return result;
 
   const sheets = getSheetsClient();
-  const response = await sheets.spreadsheets.values.batchGet({
-    spreadsheetId: SPREADSHEET_ID,
-    ranges: toFetch,
-    valueRenderOption: "UNFORMATTED_VALUE",
-    dateTimeRenderOption: "FORMATTED_STRING",
-  });
+  const response = await withSheetsRetry(() =>
+    sheets.spreadsheets.values.batchGet({
+      spreadsheetId: SPREADSHEET_ID,
+      ranges: toFetch,
+      valueRenderOption: "UNFORMATTED_VALUE",
+      dateTimeRenderOption: "FORMATTED_STRING",
+    })
+  );
 
   const valueRanges = response.data.valueRanges || [];
   for (let i = 0; i < toFetch.length; i++) {
@@ -360,29 +499,29 @@ export function findLastNonEmptyRow(rows: string[][]): number {
 
 /** Pastikan jumlah baris grid sheet mencukupi sebelum menulis hingga baris target (1-indexed). */
 async function ensureRowCapacity(sheetName: string, requiredLastRow: number): Promise<void> {
-  const sheets = getSheetsClient();
-  const meta = await sheets.spreadsheets.get({
-    spreadsheetId: SPREADSHEET_ID,
-    fields: "sheets.properties(sheetId,title,gridProperties.rowCount)",
-  });
-  const sheetMeta = meta.data.sheets?.find((s) => s.properties?.title === sheetName);
-  const sheetId = sheetMeta?.properties?.sheetId;
-  const currentRowCount = sheetMeta?.properties?.gridProperties?.rowCount ?? 1000;
+  const metaItems = await getSpreadsheetMeta();
+  const sheetMeta = metaItems.find((s) => s.title === sheetName);
+  const sheetId = sheetMeta?.sheetId;
+  const currentRowCount = sheetMeta?.rowCount ?? 1000;
   if (sheetId != null && requiredLastRow > currentRowCount) {
-    await sheets.spreadsheets.batchUpdate({
-      spreadsheetId: SPREADSHEET_ID,
-      requestBody: {
-        requests: [
-          {
-            appendDimension: {
-              sheetId,
-              dimension: "ROWS",
-              length: requiredLastRow - currentRowCount + 200,
+    const sheets = getSheetsClient();
+    await withSheetsRetry(() =>
+      sheets.spreadsheets.batchUpdate({
+        spreadsheetId: SPREADSHEET_ID,
+        requestBody: {
+          requests: [
+            {
+              appendDimension: {
+                sheetId,
+                dimension: "ROWS",
+                length: requiredLastRow - currentRowCount + 200,
+              },
             },
-          },
-        ],
-      },
-    });
+          ],
+        },
+      })
+    );
+    sheetMetaCache = null;
   }
 }
 
@@ -397,13 +536,17 @@ export async function rewriteSheetRows(
   if (allRows.length === 0) return;
   const sheets = getSheetsClient();
   await ensureRowCapacity(sheetName, allRows.length);
-  await sheets.spreadsheets.values.clear({ spreadsheetId: SPREADSHEET_ID, range: sheetName });
-  await sheets.spreadsheets.values.update({
-    spreadsheetId: SPREADSHEET_ID,
-    range: `${sheetName}!A1`,
-    valueInputOption: "RAW",
-    requestBody: { values: allRows },
-  });
+  await withSheetsRetry(() =>
+    sheets.spreadsheets.values.clear({ spreadsheetId: SPREADSHEET_ID, range: sheetName })
+  );
+  await withSheetsRetry(() =>
+    sheets.spreadsheets.values.update({
+      spreadsheetId: SPREADSHEET_ID,
+      range: `${sheetName}!A1`,
+      valueInputOption: "RAW",
+      requestBody: { values: allRows },
+    })
+  );
   invalidateSheetCache(sheetName);
 }
 
@@ -419,12 +562,14 @@ export async function sortSheetByDateKey(
   getSortKey: (rawCell: string) => string
 ): Promise<boolean> {
   const sheets = getSheetsClient();
-  const response = await sheets.spreadsheets.values.get({
-    spreadsheetId: SPREADSHEET_ID,
-    range: sheetName,
-    valueRenderOption: "UNFORMATTED_VALUE",
-    dateTimeRenderOption: "FORMATTED_STRING",
-  });
+  const response = await withSheetsRetry(() =>
+    sheets.spreadsheets.values.get({
+      spreadsheetId: SPREADSHEET_ID,
+      range: sheetName,
+      valueRenderOption: "UNFORMATTED_VALUE",
+      dateTimeRenderOption: "FORMATTED_STRING",
+    })
+  );
   const rawRows = (response.data.values as (string | number | null | undefined)[][]) || [];
   if (rawRows.length <= 2) return false;
 
@@ -469,12 +614,14 @@ export async function appendRows(
   const startRow = Math.max(1, lastNonEmptyRow + 1);
   await ensureRowCapacity(sheetName, startRow + values.length - 1);
 
-  await sheets.spreadsheets.values.update({
-    spreadsheetId: SPREADSHEET_ID,
-    range: `${sheetName}!A${startRow}`,
-    valueInputOption: "RAW",
-    requestBody: { values },
-  });
+  await withSheetsRetry(() =>
+    sheets.spreadsheets.values.update({
+      spreadsheetId: SPREADSHEET_ID,
+      range: `${sheetName}!A${startRow}`,
+      valueInputOption: "RAW",
+      requestBody: { values },
+    })
+  );
   invalidateSheetCache(sheetName);
   return startRow;
 }
@@ -489,16 +636,18 @@ export async function updateRows(
 ): Promise<void> {
   if (rowUpdates.length === 0) return;
   const sheets = getSheetsClient();
-  await sheets.spreadsheets.values.batchUpdate({
-    spreadsheetId: SPREADSHEET_ID,
-    requestBody: {
-      valueInputOption: "RAW",
-      data: rowUpdates.map(({ rowIndex, values }) => ({
-        range: `${sheetName}!A${rowIndex}`,
-        values: [values],
-      })),
-    },
-  });
+  await withSheetsRetry(() =>
+    sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId: SPREADSHEET_ID,
+      requestBody: {
+        valueInputOption: "RAW",
+        data: rowUpdates.map(({ rowIndex, values }) => ({
+          range: `${sheetName}!A${rowIndex}`,
+          values: [values],
+        })),
+      },
+    })
+  );
   invalidateSheetCache(sheetName);
 }
 
@@ -538,15 +687,19 @@ export async function deleteRowsByColumnValue(
   if (deletedCount === 0) return 0;
 
   // Clear sheet lalu tulis ulang memakai RAW agar tanggal "MM/DD/YYYY" lain tidak dikonversi ulang oleh locale Sheets
-  await sheets.spreadsheets.values.clear({ spreadsheetId, range: sheetName });
+  await withSheetsRetry(() =>
+    sheets.spreadsheets.values.clear({ spreadsheetId, range: sheetName })
+  );
 
   const newData = [header, ...toKeep];
-  await sheets.spreadsheets.values.update({
-    spreadsheetId,
-    range: `${sheetName}!A1`,
-    valueInputOption: "RAW",
-    requestBody: { values: newData },
-  });
+  await withSheetsRetry(() =>
+    sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${sheetName}!A1`,
+      valueInputOption: "RAW",
+      requestBody: { values: newData },
+    })
+  );
   invalidateSheetCache(sheetName);
 
   return deletedCount;
@@ -564,43 +717,43 @@ export async function colorRowYellow(
   const sheets = getSheetsClient();
   const spreadsheetId = SPREADSHEET_ID;
 
-  // Ambil sheetId
-  const meta = await sheets.spreadsheets.get({ spreadsheetId });
-  const sheet = meta.data.sheets?.find(
-    (s) => s.properties?.title === sheetName
-  );
-  if (!sheet?.properties?.sheetId) return;
-  const sheetId = sheet.properties.sheetId;
+  // Ambil sheetId dari cache metadata
+  const metaItems = await getSpreadsheetMeta();
+  const sheet = metaItems.find((s) => s.title === sheetName);
+  if (sheet?.sheetId == null) return;
+  const sheetId = sheet.sheetId;
 
   // Kuning: RGB(255, 255, 153)
-  await sheets.spreadsheets.batchUpdate({
-    spreadsheetId,
-    requestBody: {
-      requests: [
-        {
-          repeatCell: {
-            range: {
-              sheetId,
-              startRowIndex: rowIndex - 1, // 0-indexed
-              endRowIndex:   rowIndex,
-              startColumnIndex: 0,
-              endColumnIndex: 30,
-            },
-            cell: {
-              userEnteredFormat: {
-                backgroundColor: {
-                  red:   1.0,
-                  green: 1.0,
-                  blue:  0.6,  // kuning
+  await withSheetsRetry(() =>
+    sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            repeatCell: {
+              range: {
+                sheetId,
+                startRowIndex: rowIndex - 1, // 0-indexed
+                endRowIndex:   rowIndex,
+                startColumnIndex: 0,
+                endColumnIndex: 30,
+              },
+              cell: {
+                userEnteredFormat: {
+                  backgroundColor: {
+                    red:   1.0,
+                    green: 1.0,
+                    blue:  0.6,  // kuning
+                  },
                 },
               },
+              fields: "userEnteredFormat.backgroundColor",
             },
-            fields: "userEnteredFormat.backgroundColor",
           },
-        },
-      ],
-    },
-  });
+        ],
+      },
+    })
+  );
 }
 
 /**
@@ -612,39 +765,38 @@ export async function clearRowColors(sheetName: string): Promise<void> {
   const sheets = getSheetsClient();
   const spreadsheetId = SPREADSHEET_ID;
 
-  const meta = await sheets.spreadsheets.get({ spreadsheetId });
-  const sheet = meta.data.sheets?.find(
-    (s) => s.properties?.title === sheetName
-  );
-  if (!sheet?.properties?.sheetId) return;
-  const sheetId = sheet.properties.sheetId;
+  const metaItems = await getSpreadsheetMeta();
+  const sheet = metaItems.find((s) => s.title === sheetName);
+  if (sheet?.sheetId == null) return;
+  const sheetId = sheet.sheetId;
+  const rowCount = sheet.rowCount;
 
-  const rowCount = sheet.properties.gridProperties?.rowCount ?? 1000;
-
-  await sheets.spreadsheets.batchUpdate({
-    spreadsheetId,
-    requestBody: {
-      requests: [
-        {
-          repeatCell: {
-            range: {
-              sheetId,
-              startRowIndex: 1, // skip header
-              endRowIndex:   rowCount,
-              startColumnIndex: 0,
-              endColumnIndex: 30,
-            },
-            cell: {
-              userEnteredFormat: {
-                backgroundColor: { red: 1, green: 1, blue: 1 }, // putih
+  await withSheetsRetry(() =>
+    sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            repeatCell: {
+              range: {
+                sheetId,
+                startRowIndex: 1, // skip header
+                endRowIndex:   rowCount,
+                startColumnIndex: 0,
+                endColumnIndex: 30,
               },
+              cell: {
+                userEnteredFormat: {
+                  backgroundColor: { red: 1, green: 1, blue: 1 }, // putih
+                },
+              },
+              fields: "userEnteredFormat.backgroundColor",
             },
-            fields: "userEnteredFormat.backgroundColor",
           },
-        },
-      ],
-    },
-  });
+        ],
+      },
+    })
+  );
 }
 
 /**
@@ -665,30 +817,29 @@ export async function dropFirstColumnIfHeaderMatches(
   }
 
   const sheets = getSheetsClient();
-  const meta = await sheets.spreadsheets.get({
-    spreadsheetId: SPREADSHEET_ID,
-    fields: "sheets.properties(sheetId,title)",
-  });
-  const sheet = meta.data.sheets?.find((s) => s.properties?.title === sheetName);
-  if (sheet?.properties?.sheetId == null) return false;
+  const metaItems = await getSpreadsheetMeta();
+  const sheet = metaItems.find((s) => s.title === sheetName);
+  if (sheet?.sheetId == null) return false;
 
-  await sheets.spreadsheets.batchUpdate({
-    spreadsheetId: SPREADSHEET_ID,
-    requestBody: {
-      requests: [
-        {
-          deleteDimension: {
-            range: {
-              sheetId: sheet.properties.sheetId,
-              dimension: "COLUMNS",
-              startIndex: 0,
-              endIndex: 1,
+  await withSheetsRetry(() =>
+    sheets.spreadsheets.batchUpdate({
+      spreadsheetId: SPREADSHEET_ID,
+      requestBody: {
+        requests: [
+          {
+            deleteDimension: {
+              range: {
+                sheetId: sheet.sheetId!,
+                dimension: "COLUMNS",
+                startIndex: 0,
+                endIndex: 1,
+              },
             },
           },
-        },
-      ],
-    },
-  });
+        ],
+      },
+    })
+  );
   invalidateSheetCache(sheetName);
   return true;
 }
@@ -705,31 +856,31 @@ export async function deleteSheetRow(
   }
 
   const sheets = getSheetsClient();
-  const meta = await sheets.spreadsheets.get({
-    spreadsheetId: SPREADSHEET_ID,
-    fields: "sheets.properties(sheetId,title)",
-  });
-  const sheet = meta.data.sheets?.find((s) => s.properties?.title === sheetName);
-  if (sheet?.properties?.sheetId == null) {
+  const metaItems = await getSpreadsheetMeta();
+  const sheet = metaItems.find((s) => s.title === sheetName);
+  if (sheet?.sheetId == null) {
     throw new Error(`Sheet "${sheetName}" tidak ditemukan`);
   }
 
-  await sheets.spreadsheets.batchUpdate({
-    spreadsheetId: SPREADSHEET_ID,
-    requestBody: {
-      requests: [
-        {
-          deleteDimension: {
-            range: {
-              sheetId: sheet.properties.sheetId,
-              dimension: "ROWS",
-              startIndex: rowIndex - 1,
-              endIndex: rowIndex,
+  await withSheetsRetry(() =>
+    sheets.spreadsheets.batchUpdate({
+      spreadsheetId: SPREADSHEET_ID,
+      requestBody: {
+        requests: [
+          {
+            deleteDimension: {
+              range: {
+                sheetId: sheet.sheetId!,
+                dimension: "ROWS",
+                startIndex: rowIndex - 1,
+                endIndex: rowIndex,
+              },
             },
           },
-        },
-      ],
-    },
-  });
+        ],
+      },
+    })
+  );
+  sheetMetaCache = null;
   invalidateSheetCache(sheetName);
 }

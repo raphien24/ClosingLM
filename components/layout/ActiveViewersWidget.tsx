@@ -15,8 +15,8 @@ interface ActiveViewersWidgetProps {
   onOpenPopover?: () => void;
 }
 
-const HEARTBEAT_INTERVAL_MS = 40_000;
-const VISIBILITY_DEBOUNCE_MS = 15_000;
+const HEARTBEAT_INTERVAL_MS = 60_000;
+const VISIBILITY_DEBOUNCE_MS = 30_000;
 
 const RING_PALETTE = [
   { ring: "ring-2 ring-rose-500", bg: "bg-gradient-to-br from-rose-600 to-red-800 text-white" },
