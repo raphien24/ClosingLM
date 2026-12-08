@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
+import toast from "react-hot-toast";
 import { useUserProfileDisplay } from "@/hooks/useAuth";
 import {
   LogOut,
@@ -243,7 +244,8 @@ export function Navbar() {
     setSwitchingHub(targetHub);
     try {
       await switchHub(targetHub);
-    } catch {
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal mengganti Hub aktif");
       setSwitchingHub(null);
     }
   };

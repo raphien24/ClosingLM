@@ -116,8 +116,11 @@ function invalidateProfileCache() {
   inFlightProfileFetch = null;
 }
 
-async function fetchProfileCached(email: string): Promise<ProfileApiResponse | null> {
-  const key = email.trim().toLowerCase();
+async function fetchProfileCached(
+  email: string,
+  hubName?: string | null
+): Promise<ProfileApiResponse | null> {
+  const key = `${email.trim().toLowerCase()}::${(hubName ?? "").trim().toLowerCase()}`;
   const now = Date.now();
   if (cachedProfile && cachedProfile.email === key && cachedProfile.expiresAt > now) {
     return cachedProfile.data;
@@ -126,7 +129,7 @@ async function fetchProfileCached(email: string): Promise<ProfileApiResponse | n
     return inFlightProfileFetch.promise;
   }
 
-  const promise = fetch("/api/profile")
+  const promise = fetch("/api/profile", { cache: "no-store" })
     .then((res) => (res.ok ? (res.json() as Promise<ProfileApiResponse>) : null))
     .then((json) => {
       if (json?.profile) {
@@ -177,7 +180,7 @@ export function useUserProfileDisplay() {
     const userEmail = auth.user?.email;
     if (!userEmail) return;
     let active = true;
-    fetchProfileCached(userEmail).then((json) => {
+    fetchProfileCached(userEmail, auth.hubName).then((json) => {
       if (!active || !json?.profile) return;
       setCustomAvatar(json.profile.avatar_url || "");
       if (json.profile.nama_user) setCustomName(json.profile.nama_user);
@@ -234,7 +237,7 @@ export function useUserProfileDisplay() {
       active = false;
       window.removeEventListener("jtt08-profile-updated", onProfileUpdated);
     };
-  }, [auth.user?.email]);
+  }, [auth.user?.email, auth.hubName]);
 
   const displayName = customName || auth.hubUser || auth.user?.name || "";
   const avatarSrc = customAvatar || auth.user?.image || "";
