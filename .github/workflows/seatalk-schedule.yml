@@ -30,7 +30,7 @@ jobs:
   trigger-seatalk-report:
     runs-on: ubuntu-latest
     env:
-      BASE_URL: ${{ vars.APP_BASE_URL || 'https://closing-lm.vercel.app' }}
+      BASE_URL: ${{ vars.APP_BASE_URL || 'https://closinglm.vercel.app' }}
       API_KEY: ${{ secrets.AUTO_UPLOAD_API_KEY }}
       QS: ${{ github.event.inputs.force == 'true' && '?force=1' || '' }}
       FORCE_AMP: ${{ github.event.inputs.force == 'true' && '&force=1' || '' }}

@@ -52,7 +52,7 @@ export default function SettingsPage() {
 // 23:20 (Reminder), 00:05 (Daily Summary), & 09:00 WIB (Monitor STD) (zona Asia/Jakarta).
 // Catatan: Auto Confirm Soko Hub C1, C2, & C3 dijalankan OTOMATIS tepat setelah script autofill
 // (/api/closing/auto-upload) selesai mengisi data pada masing-masing window cutoff.
-const CLOSING_LM_URL = "https://closing-lm.vercel.app";
+const CLOSING_LM_URL = "https://closinglm.vercel.app";
 const CLOSING_LM_API_KEY = "spx-soko-jtt08-secure-2026";
 
 function runSeaTalkAutoConfirmSoko2319() {
