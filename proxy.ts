@@ -22,7 +22,6 @@ export const proxy = auth(async (req) => {
     "/api/productivity/auto-upload",
     "/api/closing/auto-upload",
     "/api/cron",
-    "/api/ocr/warmup",
   ];
   const isPublic = publicPaths.some((p) => pathname.startsWith(p));
 

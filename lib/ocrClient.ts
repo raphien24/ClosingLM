@@ -4,7 +4,6 @@
  * - Tesseract.js dijalankan di perangkat user (WebAssembly di browser)
  * - Screenshot TIDAK dikirim ke server; hanya hasil teks yang dipakai lalu disimpan.
  */
-import type { Worker } from "tesseract.js";
 import { extractDonutSectionForPcts, isParcelSweeperPage, isValidDonutForPcts, parseNumber } from "./ocrParser";
 
 const TESSERACT_CDN =
@@ -12,10 +11,26 @@ const TESSERACT_CDN =
 
 
 type ProgressHook = (step: string) => void;
-type TesseractModule = typeof import("tesseract.js");
+
+interface TesseractWorker {
+  setParameters: (params: Record<string, unknown>) => Promise<unknown>;
+  recognize: (
+    image: string,
+    opts?: Record<string, unknown>,
+    output?: Record<string, boolean>
+  ) => Promise<{ data: TesseractPageLike & { text: string } }>;
+}
+
+interface TesseractModule {
+  createWorker: (
+    langs: string,
+    oem?: number,
+    options?: { logger?: (m: { status?: string }) => void }
+  ) => Promise<TesseractWorker>;
+}
 
 let libPromise: Promise<TesseractModule> | null = null;
-let workerPromise: Promise<Worker> | null = null;
+let workerPromise: Promise<TesseractWorker> | null = null;
 
 /** Muat library tesseract.js dari CDN (sekali saja), seperti script referensi. */
 export function loadTesseractLib(): Promise<TesseractModule> {
@@ -46,7 +61,7 @@ export function loadTesseractLib(): Promise<TesseractModule> {
   return libPromise;
 }
 
-async function getWorker(onProgress?: ProgressHook): Promise<Worker> {
+async function getWorker(onProgress?: ProgressHook): Promise<TesseractWorker> {
   if (workerPromise) return workerPromise;
   workerPromise = (async () => {
     const T = await loadTesseractLib();
