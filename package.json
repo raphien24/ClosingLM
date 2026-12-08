@@ -39,5 +39,9 @@
     "@types/three": "^0.187.0",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "allowScripts": {
+    "sharp@0.33.5": true,
+    "tesseract.js@6.0.0": false
   }
 }
