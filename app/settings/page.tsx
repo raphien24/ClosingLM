@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import toast from "react-hot-toast";
 import {
   AlertTriangle,
+  Archive,
   BellRing,
   Building2,
   CheckCircle,
@@ -37,6 +38,13 @@ export default function SettingsPage() {
   const [testingTarget, setTestingTarget] = useState<"closing" | "std" | null>(null);
   const [runningCron, setRunningCron] = useState<string | null>(null);
   const [sokoCutoff, setSokoCutoff] = useState<CutoffSlot>("C1");
+  const [lastArchiveSummary, setLastArchiveSummary] = useState<{
+    today?: string;
+    cutoffDate?: string;
+    totalArchived?: number;
+    archivedSheets?: number;
+    updatedAt?: string;
+  } | null>(null);
   const [cronPreview, setCronPreview] = useState<{
     title: string;
     text: string;
@@ -109,6 +117,15 @@ function runSeaTalkStd0900() {
   Logger.log("Monitor STD 09:00 (" + res.getResponseCode() + "): " + res.getContentText());
 }
 
+function runAutoArchive0100() {
+  const res = UrlFetchApp.fetch(CLOSING_LM_URL + "/api/cron/archive", {
+    method: "POST",
+    headers: { "x-api-key": CLOSING_LM_API_KEY },
+    muteHttpExceptions: true,
+  });
+  Logger.log("Auto Archive 01:00 (" + res.getResponseCode() + "): " + res.getContentText());
+}
+
 function setupSeatalkScheduleTriggers() {
   ScriptApp.getProjectTriggers().forEach((t) => {
     const fn = t.getHandlerFunction();
@@ -121,7 +138,8 @@ function setupSeatalkScheduleTriggers() {
       fn === "runSeaTalkCutoffSummary1505" ||
       fn === "runSeaTalkReminder2320" ||
       fn === "runSeaTalkSummary0005" ||
-      fn === "runSeaTalkStd0900"
+      fn === "runSeaTalkStd0900" ||
+      fn === "runAutoArchive0100"
     ) {
       ScriptApp.deleteTrigger(t);
     }
@@ -138,7 +156,9 @@ function setupSeatalkScheduleTriggers() {
     .timeBased().atHour(0).nearMinute(5).everyDays(1).inTimezone("Asia/Jakarta").create();
   ScriptApp.newTrigger("runSeaTalkStd0900")
     .timeBased().atHour(9).nearMinute(0).everyDays(1).inTimezone("Asia/Jakarta").create();
-  Logger.log("Trigger SeaTalk 10:05, 15:05, 23:19, 23:20, 00:05 & 09:00 WIB berhasil dibuat!");
+  ScriptApp.newTrigger("runAutoArchive0100")
+    .timeBased().atHour(1).nearMinute(0).everyDays(1).inTimezone("Asia/Jakarta").create();
+  Logger.log("Trigger SeaTalk & Auto Arsip berhasil dibuat!");
 }`;
 
   const handleRunCronJob = async (
@@ -147,7 +167,8 @@ function setupSeatalkScheduleTriggers() {
       | "cutoff-summary"
       | "reminder-closing"
       | "daily-summary"
-      | "std-report",
+      | "std-report"
+      | "archive",
     dryRun: boolean
   ) => {
     const key = `${endpoint}-${dryRun ? "preview" : "send"}`;
@@ -178,6 +199,8 @@ function setupSeatalkScheduleTriggers() {
             ? `Preview Reminder 23:20 WIB (${json.targetDate})`
             : endpoint === "daily-summary"
             ? `Preview Daily Summary 00:05 WIB (${json.targetDate})`
+            : endpoint === "archive"
+            ? `Preview Auto Arsip (> 2 Bulan, sebelum ${json.cutoffDate})`
             : `Preview Monitor STD 09:00 WIB (${json.reportDate || json.targetDate})`;
         setCronPreview({
           title: previewTitle,
@@ -196,9 +219,20 @@ function setupSeatalkScheduleTriggers() {
         }
         return;
       }
+      if (endpoint === "archive" && !dryRun) {
+        setLastArchiveSummary({
+          today: json.today,
+          cutoffDate: json.cutoffDate,
+          totalArchived: json.totalArchived,
+          archivedSheets: json.archivedSheets,
+          updatedAt: json.updatedAt,
+        });
+      }
       toast.success(
         dryRun
           ? "Preview berhasil dimuat."
+          : endpoint === "archive"
+          ? `Arsip selesai: ${json.totalArchived || 0} baris dipindahkan dari ${json.archivedSheets || 0} sheet.`
           : endpoint === "auto-confirm-soko"
           ? `Confirm Soko Hub (${sokoCutoff}) berhasil dikirim ke SeaTalk!`
           : endpoint === "daily-summary" || endpoint === "std-report"
@@ -224,6 +258,7 @@ function setupSeatalkScheduleTriggers() {
       setStdWebhookUrl(json.settings?.seatalk_std_webhook_url || "");
       setStdUpdatedAt(json.settings?.std_updated_at || "");
       setStdUpdatedBy(json.settings?.std_updated_by || "");
+      setLastArchiveSummary(json.settings?.last_auto_archive_summary || null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Gagal memuat pengaturan");
     } finally {
@@ -262,6 +297,7 @@ function setupSeatalkScheduleTriggers() {
       setStdWebhookUrl(json.settings?.seatalk_std_webhook_url || "");
       setStdUpdatedAt(json.settings?.std_updated_at || "");
       setStdUpdatedBy(json.settings?.std_updated_by || "");
+      setLastArchiveSummary(json.settings?.last_auto_archive_summary || null);
       setStatusBanner({
         type: "success",
         msg: json.message || "Pengaturan berhasil disimpan.",
@@ -730,6 +766,53 @@ function setupSeatalkScheduleTriggers() {
                 >
                   <Send className="h-3.5 w-3.5" />
                   Kirim Sekarang
+                </Button>
+              </div>
+            </div>
+
+            {/* Card Auto Arsip Baris Lama (> 2 Bulan) */}
+            <div className="rounded-xl border border-teal-200 dark:border-teal-500/35 bg-teal-50/80 dark:bg-teal-950/35 p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-sm font-bold text-teal-900 dark:text-teal-200">
+                    <Archive className="h-4 w-4 text-teal-600 dark:text-teal-400 flex-shrink-0" />
+                    Auto Arsip (&gt; 2 Bulan)
+                  </span>
+                  <Badge variant="green" className="whitespace-nowrap flex-shrink-0">
+                    Aktif Otomatis
+                  </Badge>
+                </div>
+                <p className="text-xs text-gray-600 dark:text-slate-300 leading-relaxed">
+                  Memindahkan baris lama (&gt; 2 bulan) dari DATA_CLOSING, DATA_CUTOFF, CUTI_LOG, dan seluruh RAW_&lt;HUB&gt; ke sheet tersembunyi ARCHIVE_* otomatis setiap hari setelah Daily Summary 00:05 WIB.
+                </p>
+                {lastArchiveSummary?.updatedAt && (
+                  <p className="text-[11px] text-teal-700 dark:text-teal-300 font-medium">
+                    Terakhir jalan: {lastArchiveSummary.updatedAt} ({lastArchiveSummary.totalArchived ?? 0} baris diarsipkan)
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="dark:border-slate-600 dark:hover:bg-slate-700"
+                  loading={runningCron === "archive-preview"}
+                  disabled={!!runningCron}
+                  onClick={() => handleRunCronJob("archive", true)}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  Preview
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  loading={runningCron === "archive-send"}
+                  disabled={!!runningCron}
+                  onClick={() => handleRunCronJob("archive", false)}
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                  Arsipkan Sekarang
                 </Button>
               </div>
             </div>

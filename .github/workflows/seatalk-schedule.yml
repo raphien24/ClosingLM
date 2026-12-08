@@ -19,6 +19,7 @@ on:
           - reminder-closing
           - daily-summary
           - std-report
+          - archive-old-rows
           - all
       force:
         description: "Paksa kirim di luar jendela waktu & abaikan anti-duplikat harian"
@@ -110,6 +111,16 @@ jobs:
         run: |
           KEY="${API_KEY:-spx-soko-jtt08-secure-2026}"
           RES=$(curl -sS -w "\n%{http_code}" -X POST -H "x-api-key: ${KEY}" "${BASE_URL}/api/cron/std-report${QS}")
+          BODY=$(echo "$RES" | sed '$d')
+          CODE=$(echo "$RES" | tail -n1)
+          echo "HTTP $CODE: $BODY"
+          test "$CODE" -ge 200 && test "$CODE" -lt 300
+
+      - name: Run 01:00 WIB Auto Archive Old Rows (> 2 Months)
+        if: github.event.inputs.job == 'archive-old-rows' || github.event.inputs.job == 'all'
+        run: |
+          KEY="${API_KEY:-spx-soko-jtt08-secure-2026}"
+          RES=$(curl -sS -w "\n%{http_code}" -X POST -H "x-api-key: ${KEY}" "${BASE_URL}/api/cron/archive${QS}")
           BODY=$(echo "$RES" | sed '$d')
           CODE=$(echo "$RES" | tail -n1)
           echo "HTTP $CODE: $BODY"

@@ -33,6 +33,7 @@ import {
   generateDailySummaryImageBase64,
 } from "./seatalkSummaryImage";
 import { generateHubConfirmImageBase64 } from "./seatalkHubConfirmImage";
+import { runAutoArchiveOldRows } from "./archiveService";
 import { ClosingData, CutoffSlot, CutoffSnapshotSummary } from "@/types/closing";
 
 const DATA_CLOSING_SHEET = "DATA_CLOSING";
@@ -758,6 +759,14 @@ export async function runDailySummaryJob(options?: {
     hubRows,
   });
 
+  let autoArchive: {
+    skipped?: boolean;
+    totalArchived?: number;
+    archivedSheets?: number;
+    cutoffDate?: string;
+    error?: string;
+  } | null = null;
+
   if (!options?.dryRun) {
     // Kirim gambar report summary terlebih dahulu, lalu diikuti text caption detailnya
     await sendSeaTalkImageMessage(webhookUrl, summaryImage.base64);
@@ -768,6 +777,25 @@ export async function runDailySummaryJob(options?: {
         value: targetDate,
         updatedBy: "cron-summary-0005",
       });
+    }
+
+    // Jalankan auto arsip harian (> 2 bulan) tepat setelah Daily Summary 00:05 WIB selesai
+    try {
+      const archiveRes = await runAutoArchiveOldRows({ months: 2 });
+      autoArchive = {
+        skipped: archiveRes.skipped,
+        totalArchived: archiveRes.totalArchived,
+        archivedSheets: archiveRes.archivedSheets,
+        cutoffDate: archiveRes.cutoffDate,
+      };
+    } catch (archiveErr) {
+      console.error("Auto archive on daily summary failed:", archiveErr);
+      autoArchive = {
+        error:
+          archiveErr instanceof Error
+            ? archiveErr.message
+            : "Auto archive gagal",
+      };
     }
   }
 
@@ -783,6 +811,7 @@ export async function runDailySummaryJob(options?: {
     onholdGantunganCount: onholdGantungan.length,
     mentionedCount: mentionList.length,
     imageSent: !options?.dryRun,
+    ...(autoArchive ? { autoArchive } : {}),
     preview: messageText,
     ...(options?.dryRun
       ? { previewImageDataUrl: `data:image/png;base64,${summaryImage.base64}` }

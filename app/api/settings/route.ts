@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isOwnerAdminEmail } from "@/lib/authConstants";
 import {
+  LAST_AUTO_ARCHIVE_DATE_KEY,
+  LAST_AUTO_ARCHIVE_SUMMARY_KEY,
+} from "@/lib/archiveService";
+import {
   getSetting,
   SEATALK_STD_WEBHOOK_KEY,
   SEATALK_WEBHOOK_KEY,
@@ -11,10 +15,29 @@ import {
 } from "@/lib/settingsService";
 
 async function readAllSettingsPayload(skipCache = false) {
-  const [closingRec, stdRec] = await Promise.all([
+  const [closingRec, stdRec, archiveDateRec, archiveSummaryRec] = await Promise.all([
     getSetting(SEATALK_WEBHOOK_KEY, { skipCache }),
     getSetting(SEATALK_STD_WEBHOOK_KEY, { skipCache }),
+    getSetting(LAST_AUTO_ARCHIVE_DATE_KEY, { skipCache }),
+    getSetting(LAST_AUTO_ARCHIVE_SUMMARY_KEY, { skipCache }),
   ]);
+
+  let lastArchiveSummary: {
+    today?: string;
+    cutoffDate?: string;
+    retentionMonths?: number;
+    scannedSheets?: number;
+    archivedSheets?: number;
+    totalArchived?: number;
+    updatedAt?: string;
+  } | null = null;
+  if (archiveSummaryRec?.value) {
+    try {
+      lastArchiveSummary = JSON.parse(archiveSummaryRec.value);
+    } catch {
+      lastArchiveSummary = null;
+    }
+  }
 
   return {
     seatalk_webhook_url: closingRec?.value || "",
@@ -23,6 +46,8 @@ async function readAllSettingsPayload(skipCache = false) {
     seatalk_std_webhook_url: stdRec?.value || "",
     std_updated_at: stdRec?.updated_at || "",
     std_updated_by: stdRec?.updated_by || "",
+    last_auto_archive_date: archiveDateRec?.value || "",
+    last_auto_archive_summary: lastArchiveSummary,
   };
 }
 

@@ -485,6 +485,54 @@ export async function batchGetSheetData(
 }
 
 /**
+ * Ambil data mentah banyak sheet sekaligus dalam 1 API call dengan tetap mempertahankan
+ * tipe angka (`number`) dan string agar aman ditulis ulang ke Google Sheets via `RAW`.
+ */
+export async function getRawSheetValuesBatch(
+  sheetNames: string[]
+): Promise<Map<string, (string | number | null)[][]>> {
+  const result = new Map<string, (string | number | null)[][]>();
+  if (sheetNames.length === 0) return result;
+
+  const existingTitles = new Set(await listSheets());
+  const toFetch: string[] = [];
+  for (const name of sheetNames) {
+    if (existingTitles.has(name)) {
+      toFetch.push(name);
+    } else {
+      result.set(name, []);
+    }
+  }
+  if (toFetch.length === 0) return result;
+
+  const sheets = getSheetsClient();
+  const response = await withSheetsRetry(() =>
+    sheets.spreadsheets.values.batchGet({
+      spreadsheetId: SPREADSHEET_ID,
+      ranges: toFetch,
+      valueRenderOption: "UNFORMATTED_VALUE",
+      dateTimeRenderOption: "FORMATTED_STRING",
+    })
+  );
+
+  const valueRanges = response.data.valueRanges || [];
+  for (let i = 0; i < toFetch.length; i++) {
+    const name = toFetch[i];
+    const rawRows = (valueRanges[i]?.values as unknown[][]) || [];
+    const normalized: (string | number | null)[][] = rawRows.map((row) =>
+      (row || []).map((cell) => {
+        if (cell === null || cell === undefined) return "";
+        if (typeof cell === "number" || typeof cell === "string") return cell;
+        return String(cell);
+      })
+    );
+    result.set(name, normalized);
+  }
+
+  return result;
+}
+
+/**
  * Hitung nomor baris terakhir yang benar-benar berisi data (1-indexed), aman meski ada baris kosong di tengah atau kolom A kosong.
  */
 export function findLastNonEmptyRow(rows: string[][]): number {
