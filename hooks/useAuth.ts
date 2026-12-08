@@ -39,6 +39,7 @@ export function useAuth() {
     if (!res.ok || !json?.activeHub) {
       throw new Error(json?.error || "Gagal mengganti Hub aktif");
     }
+    invalidateProfileCache();
     await update({ activeHub: json.activeHub });
     window.location.reload();
   };
@@ -86,6 +87,68 @@ const DEFAULT_CONSISTENCY: HubConsistencyStatus = {
   completedMonthLabel: null,
 };
 
+interface ProfileApiResponse {
+  profile?: {
+    nama_user?: string;
+    avatar_url?: string;
+  };
+  isAdmin?: boolean;
+  isReadOnlyAdmin?: boolean;
+  activeHub?: string;
+  hubs?: string[];
+  writableHubs?: string[];
+  consistency?: Partial<HubConsistencyStatus>;
+}
+
+const PROFILE_CACHE_TTL_MS = 5 * 60_000;
+let cachedProfile: {
+  email: string;
+  data: ProfileApiResponse;
+  expiresAt: number;
+} | null = null;
+let inFlightProfileFetch: {
+  email: string;
+  promise: Promise<ProfileApiResponse | null>;
+} | null = null;
+
+function invalidateProfileCache() {
+  cachedProfile = null;
+  inFlightProfileFetch = null;
+}
+
+async function fetchProfileCached(email: string): Promise<ProfileApiResponse | null> {
+  const key = email.trim().toLowerCase();
+  const now = Date.now();
+  if (cachedProfile && cachedProfile.email === key && cachedProfile.expiresAt > now) {
+    return cachedProfile.data;
+  }
+  if (inFlightProfileFetch && inFlightProfileFetch.email === key) {
+    return inFlightProfileFetch.promise;
+  }
+
+  const promise = fetch("/api/profile")
+    .then((res) => (res.ok ? (res.json() as Promise<ProfileApiResponse>) : null))
+    .then((json) => {
+      if (json?.profile) {
+        cachedProfile = {
+          email: key,
+          data: json,
+          expiresAt: Date.now() + PROFILE_CACHE_TTL_MS,
+        };
+      }
+      return json;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (inFlightProfileFetch?.promise === promise) {
+        inFlightProfileFetch = null;
+      }
+    });
+
+  inFlightProfileFetch = { email: key, promise };
+  return promise;
+}
+
 /**
  * Mengambil nama tampilan, avatar profil, hub aktif, konsistensi 1 bulan, & status admin live terbaru
  * (disinkronkan dengan /api/profile dan event "jtt08-profile-updated")
@@ -111,41 +174,39 @@ export function useUserProfileDisplay() {
     setLiveHubs(null);
     setLiveWritableHubs(null);
     setConsistency(DEFAULT_CONSISTENCY);
-    if (!auth.user?.email) return;
+    const userEmail = auth.user?.email;
+    if (!userEmail) return;
     let active = true;
-    fetch("/api/profile")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        if (!active || !json?.profile) return;
-        setCustomAvatar(json.profile.avatar_url || "");
-        if (json.profile.nama_user) setCustomName(json.profile.nama_user);
-        if (typeof json.isAdmin === "boolean") setLiveIsAdmin(json.isAdmin);
-        if (typeof json.isReadOnlyAdmin === "boolean") {
-          setLiveIsReadOnlyAdmin(json.isReadOnlyAdmin);
-        }
-        if (typeof json.activeHub === "string" && json.activeHub) {
-          setLiveActiveHub(json.activeHub);
-        }
-        if (Array.isArray(json.hubs) && json.hubs.length > 0) {
-          setLiveHubs(json.hubs);
-        }
-        if (Array.isArray(json.writableHubs)) {
-          setLiveWritableHubs(json.writableHubs);
-        }
-        if (json.consistency && typeof json.consistency.isConsistent === "boolean") {
-          setConsistency({
-            isConsistent: json.consistency.isConsistent,
-            isEligible: Boolean(
-              json.consistency.isEligible ?? json.consistency.isConsistent
-            ),
-            borderDisabled: Boolean(json.consistency.borderDisabled),
-            reason: json.consistency.reason || "",
-            currentStreakDays: Number(json.consistency.currentStreakDays) || 0,
-            completedMonthLabel: json.consistency.completedMonthLabel ?? null,
-          });
-        }
-      })
-      .catch(() => {});
+    fetchProfileCached(userEmail).then((json) => {
+      if (!active || !json?.profile) return;
+      setCustomAvatar(json.profile.avatar_url || "");
+      if (json.profile.nama_user) setCustomName(json.profile.nama_user);
+      if (typeof json.isAdmin === "boolean") setLiveIsAdmin(json.isAdmin);
+      if (typeof json.isReadOnlyAdmin === "boolean") {
+        setLiveIsReadOnlyAdmin(json.isReadOnlyAdmin);
+      }
+      if (typeof json.activeHub === "string" && json.activeHub) {
+        setLiveActiveHub(json.activeHub);
+      }
+      if (Array.isArray(json.hubs) && json.hubs.length > 0) {
+        setLiveHubs(json.hubs);
+      }
+      if (Array.isArray(json.writableHubs)) {
+        setLiveWritableHubs(json.writableHubs);
+      }
+      if (json.consistency && typeof json.consistency.isConsistent === "boolean") {
+        setConsistency({
+          isConsistent: json.consistency.isConsistent,
+          isEligible: Boolean(
+            json.consistency.isEligible ?? json.consistency.isConsistent
+          ),
+          borderDisabled: Boolean(json.consistency.borderDisabled),
+          reason: json.consistency.reason || "",
+          currentStreakDays: Number(json.consistency.currentStreakDays) || 0,
+          completedMonthLabel: json.consistency.completedMonthLabel ?? null,
+        });
+      }
+    });
 
     const onProfileUpdated = (ev: Event) => {
       const detail = (
@@ -156,6 +217,7 @@ export function useUserProfileDisplay() {
         }>
       ).detail;
       if (!detail) return;
+      invalidateProfileCache();
       if (typeof detail.avatar_url === "string") setCustomAvatar(detail.avatar_url);
       if (typeof detail.nama_user === "string") setCustomName(detail.nama_user);
       if (typeof detail.consistency_border_disabled === "boolean") {

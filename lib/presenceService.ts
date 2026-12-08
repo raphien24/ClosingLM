@@ -1,6 +1,6 @@
 import { appendRow, ensureSheet, getSheetData, updateRow } from "./sheets";
 import { getAllUserMappings } from "./userMapping";
-import { getConsistentHubsMap } from "./consistencyService";
+import { getCachedHubConsistencyMap } from "./consistencyService";
 
 const PRESENCE_SHEET = "USER_PRESENCE";
 const PRESENCE_HEADERS = ["email", "nama_user", "nama_hub", "google_image", "last_seen_ms"];
@@ -11,12 +11,12 @@ const COL_NAMA_HUB = 2;
 const COL_GOOGLE_IMAGE = 3;
 const COL_LAST_SEEN_MS = 4;
 
-// User dianggap masih membuka aplikasi jika heartbeat terakhir <= 130 detik lalu
-const PRESENCE_ONLINE_WINDOW_MS = 130_000;
-// Hemat kuota tulis Google Sheets: tulis ulang maksimal setiap 55 detik per user jika metadata sama
-const PRESENCE_WRITE_THROTTLE_MS = 55_000;
-// Cache pembacaan sheet presence 30 detik agar polling paralel tidak membebani kuota read
-const PRESENCE_READ_CACHE_TTL_MS = 30_000;
+// User dianggap masih membuka aplikasi jika heartbeat terakhir <= 6 menit lalu
+const PRESENCE_ONLINE_WINDOW_MS = 360_000;
+// Hemat kuota tulis Google Sheets: tulis ulang maksimal setiap 4,5 menit per user jika metadata sama
+const PRESENCE_WRITE_THROTTLE_MS = 270_000;
+// Cache pembacaan sheet presence 2 menit agar polling paralel tidak membebani kuota read
+const PRESENCE_READ_CACHE_TTL_MS = 120_000;
 
 export interface ActiveUserPresence {
   email: string;
@@ -238,9 +238,7 @@ export async function getActiveUsers(
     )
   );
   const consistencyMap =
-    activeHubs.length > 0
-      ? await getConsistentHubsMap(activeHubs).catch(() => new Map())
-      : new Map();
+    activeHubs.length > 0 ? getCachedHubConsistencyMap(activeHubs) : new Map();
 
   // Indeks profil terbaru dari USER_MAPPING (nama_user, foto custom, & preferensi border)
   const profileByEmail = new Map<

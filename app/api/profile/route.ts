@@ -57,17 +57,24 @@ export async function GET() {
       isConsistent: consistency.isConsistent && !borderDisabled,
     };
 
-    return NextResponse.json({
-      success: true,
-      profile,
-      isAdmin,
-      isOwner,
-      isReadOnlyAdmin: access.isReadOnlyAdmin,
-      activeHub,
-      hubs: allowedHubs,
-      writableHubs: access.writableHubs,
-      consistency: effectiveConsistency,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        profile,
+        isAdmin,
+        isOwner,
+        isReadOnlyAdmin: access.isReadOnlyAdmin,
+        activeHub,
+        hubs: allowedHubs,
+        writableHubs: access.writableHubs,
+        consistency: effectiveConsistency,
+      },
+      {
+        headers: {
+          "Cache-Control": "private, max-age=120",
+        },
+      }
+    );
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Gagal memuat profil" },

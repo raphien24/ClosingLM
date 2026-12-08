@@ -47,8 +47,8 @@ export default async function RootLayout({
       <body className="min-h-full flex flex-col text-slate-900">
         <SessionProvider
           session={session}
-          refetchInterval={5 * 60}
-          refetchOnWindowFocus={true}
+          refetchInterval={0}
+          refetchOnWindowFocus={false}
         >
           <Toaster
             position="top-right"

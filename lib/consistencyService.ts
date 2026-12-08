@@ -35,7 +35,7 @@ const EMPTY_CONSISTENCY: HubConsistencyInfo = {
   completedMonthLabel: null,
 };
 
-const CONSISTENCY_CACHE_TTL_MS = 10 * 60_000;
+const CONSISTENCY_CACHE_TTL_MS = 30 * 60_000;
 const hubConsistencyCache = new Map<
   string,
   { info: HubConsistencyInfo; dateYmd: string; expiresAt: number }
@@ -281,4 +281,24 @@ export async function getHubConsistency(
   if (!clean) return EMPTY_CONSISTENCY;
   const map = await getConsistentHubsMap([clean]);
   return map.get(clean.toLowerCase()) ?? EMPTY_CONSISTENCY;
+}
+
+/**
+ * Ambil cache konsistensi di memori instance tanpa membaca Google Sheets (zero I/O & CPU).
+ */
+export function getCachedHubConsistencyMap(
+  targetHubs: string[]
+): Map<string, HubConsistencyInfo> {
+  const today = todayWIB();
+  const now = Date.now();
+  const out = new Map<string, HubConsistencyInfo>();
+  for (const raw of targetHubs) {
+    const key = String(raw ?? "").trim().toLowerCase();
+    if (!key) continue;
+    const entry = hubConsistencyCache.get(key);
+    if (entry && entry.dateYmd === today && entry.expiresAt > now) {
+      out.set(key, entry.info);
+    }
+  }
+  return out;
 }

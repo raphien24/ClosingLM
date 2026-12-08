@@ -15,8 +15,12 @@ interface ActiveViewersWidgetProps {
   onOpenPopover?: () => void;
 }
 
-const HEARTBEAT_INTERVAL_MS = 60_000;
-const VISIBILITY_DEBOUNCE_MS = 30_000;
+const HEARTBEAT_INTERVAL_MS = 300_000;
+const VISIBILITY_DEBOUNCE_MS = 180_000;
+
+let lastGlobalPresenceSyncAt = 0;
+let cachedPresenceUsers: ActiveUserPresence[] = [];
+let inFlightPresenceSync: Promise<ActiveUserPresence[] | null> | null = null;
 
 const RING_PALETTE = [
   { ring: "ring-2 ring-rose-500", bg: "bg-gradient-to-br from-rose-600 to-red-800 text-white" },
@@ -64,55 +68,77 @@ export function ActiveViewersWidget({
   hubName,
   onOpenPopover,
 }: ActiveViewersWidgetProps) {
-  const [users, setUsers] = useState<ActiveUserPresence[]>([]);
+  const [users, setUsers] = useState<ActiveUserPresence[]>(() => cachedPresenceUsers);
   const [selectedViewerEmail, setSelectedViewerEmail] = useState<string | null>(null);
   const [showAllList, setShowAllList] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const lastSyncRef = useRef<number>(0);
 
-  const syncPresence = useCallback(async () => {
+  const syncPresence = useCallback(async (force = false) => {
     if (!userEmail) return;
-    lastSyncRef.current = Date.now();
-    try {
-      const res = await fetch("/api/presence", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "heartbeat" }),
+    const now = Date.now();
+    if (!force && now - lastGlobalPresenceSyncAt < VISIBILITY_DEBOUNCE_MS) {
+      if (cachedPresenceUsers.length > 0) setUsers(cachedPresenceUsers);
+      return;
+    }
+    if (inFlightPresenceSync) {
+      const shared = await inFlightPresenceSync;
+      if (shared) setUsers(shared);
+      return;
+    }
+
+    lastGlobalPresenceSyncAt = now;
+    const req = fetch("/api/presence", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "heartbeat" }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const json = (await res.json().catch(() => null)) as
+          | { users?: ActiveUserPresence[] }
+          | null;
+        if (Array.isArray(json?.users)) {
+          cachedPresenceUsers = json.users;
+          return json.users;
+        }
+        return null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (inFlightPresenceSync === req) {
+          inFlightPresenceSync = null;
+        }
       });
-      if (!res.ok) return;
-      const json = (await res.json().catch(() => null)) as
-        | { users?: ActiveUserPresence[] }
-        | null;
-      if (Array.isArray(json?.users)) {
-        setUsers(json.users);
-      }
-    } catch {
-      // Abaikan gangguan jaringan sementara pada background polling
+
+    inFlightPresenceSync = req;
+    const result = await req;
+    if (result) {
+      setUsers(result);
     }
   }, [userEmail]);
 
   useEffect(() => {
     if (!userEmail) return;
-    void syncPresence();
+    void syncPresence(false);
 
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        void syncPresence();
+        void syncPresence(true);
       }
     }, HEARTBEAT_INTERVAL_MS);
 
     const onVisibilityChange = () => {
       if (
         document.visibilityState === "visible" &&
-        Date.now() - lastSyncRef.current >= VISIBILITY_DEBOUNCE_MS
+        Date.now() - lastGlobalPresenceSyncAt >= VISIBILITY_DEBOUNCE_MS
       ) {
-        void syncPresence();
+        void syncPresence(true);
       }
     };
 
     const onProfileUpdated = () => {
-      void syncPresence();
+      void syncPresence(true);
     };
 
     document.addEventListener("visibilitychange", onVisibilityChange);
